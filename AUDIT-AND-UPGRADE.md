@@ -109,7 +109,7 @@ Run it before every commit that touches `RoadPro.lsp`. CI runs it on every push.
 
 | Number | Where | Who changes it |
 |---|---|---|
-| **Release** (setup + RoadPro Hub), e.g. 3.6.4 | The release tag `v3.6.4`. `version.txt` holds the last released number for non-release builds. | The tag sets it. After publishing, update `version.txt` (step 7 below). |
+| **Release** (setup + RoadPro Hub), e.g. 3.7.0 | The release tag `v3.7.0`. `version.txt` holds the last released number for non-release builds. | The tag sets it. After publishing, update `version.txt` (step 7 below). |
 | **AutoCAD plugin**, e.g. 3.6.2 | `PackageContents.xml` (AppVersion, FriendlyVersion, ComponentEntry Version), `(setq *rp:ver* "...")`, the dialog title and the header in `RoadPro.lsp` | Bump it whenever `RoadPro.lsp` changes. CI fails if the places disagree. |
 
 The Hub updates the plugin only when the plugin number goes up, so **a plugin
@@ -148,17 +148,17 @@ change without a plugin version bump never reaches users who already have it.**
 
 1. Merge the pull requests for the release into `main`; CI green.
 2. In `docs/RoadPro_WhatsNew.txt`, rename "NEXT RELEASE" to
-   "WHAT IS NEW IN 3.6.4" and set the header lines (release, plugin, date).
+   "WHAT IS NEW IN 3.7.0" and set the header lines (release, plugin, date).
    These notes are copied into the GitHub release.
 3. Download the `RoadPro_Setup_v...` artifact of the `main` run and install it
    on a clean PC or VM once (optional, recommended for bigger releases).
-4. On github.com: **Releases → Draft a new release → tag `v3.6.4` → Publish.**
+4. On github.com: **Releases → Draft a new release → tag `v3.7.0` → Publish.**
 5. CI builds the setup with that version, writes `update.json`, and attaches
-   `RoadPro_Setup.exe`, `RoadPro_Setup_v3.6.4.exe` and `update.json`.
+   `RoadPro_Setup.exe`, `RoadPro_Setup_v3.7.0.exe` and `update.json`.
 6. Check that the release has these 3 files, and that
    `https://github.com/Asjad-Mehmood/Road-pro/releases/latest/download/update.json`
    shows the new version.
-7. Set `version.txt` to `3.6.4` (and the csproj / app.manifest version) in a
+7. Set `version.txt` to `3.7.0` (and the csproj / app.manifest version) in a
    small pull request, so later builds are labelled correctly.
 8. Website: the download section reads the newest release by itself; update
    the "what's new" text on the RoadPro page if needed.
@@ -181,7 +181,7 @@ change without a plugin version bump never reaches users who already have it.**
 
 | Step | What | Size |
 |---|---|---|
-| 1 | **Release 3.6.4** with these fixes (plugin v3.6.2). | Publish only |
+| 1 | **Release 3.7.0** with these fixes and the v3.7 features (plugin v3.7). | Publish only |
 | 2 | Code-sign the setup and the Hub (L6): removes the SmartScreen warning, the biggest install blocker. | Certificate + CI step |
 | 3 | Faster rebuilds: rigid move without rebuild (L2), settings in memory (L1). | Plugin v3.7 |
 | 4 | "Light drawing" option for long roads (L4). | Plugin v3.7 |

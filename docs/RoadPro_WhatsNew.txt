@@ -1,5 +1,5 @@
-ROADPRO 3.6.3  -  Road Builder for AutoCAD / Civil 3D           27-Nov-2026
-RoadPro Setup and RoadPro Hub 3.6.3  |  AutoCAD plugin v3.6.1
+ROADPRO 3.7.0  -  Road Builder for AutoCAD / Civil 3D           29-Nov-2026
+RoadPro Setup and RoadPro Hub 3.7.0  |  AutoCAD plugin v3.7
 Developed by SurveyX Digital - https://www.surveyxdigital.com/
 =============================================================================
 
@@ -10,10 +10,12 @@ INSTALL
   Then start AutoCAD or Civil 3D and type RDP to build a road, RDHELP for
   all commands.
 
-  Version numbers: RoadPro 3.6.3 is the release (setup + RoadPro Hub).
-  The AutoCAD plugin inside keeps its own number: v3.6.1.
+  Version numbers: RoadPro 3.7.0 is the release (setup + RoadPro Hub).
+  The AutoCAD plugin inside keeps its own number: v3.7.
 
-NEXT RELEASE  -  AutoCAD plugin v3.7 : EASIER TO USE
+WHAT IS NEW IN 3.7.0  -  AutoCAD plugin v3.7
+
+  EASIER TO USE
   - RDP now opens a simple Quick Road dialog (Basic) in 3 steps:
     1. Road type: two-lane, one-lane, access road, divided road with a
        median, road works / diversion, or your own width.
@@ -100,7 +102,7 @@ NEXT RELEASE  -  AutoCAD plugin v3.7 : EASIER TO USE
   Excel file with CL and edge levels) and RDLX / RDLXI (LandXML profile).
   It stays on the road through RDB, RDC, RDER and live updates.
 
-NEXT RELEASE (3.6.4)  -  AutoCAD plugin v3.6.2
+  FIXES
   - Lane widening (RDW) and road taper (RDT) moved the barricades of ANOTHER
     road too when it was close on the same side (a parallel or service road).
     Now only the units of the road being changed are moved.
@@ -158,7 +160,7 @@ FIRST IN 3.6.1
     SHA-256 security code) and installed; the AutoCAD plugin is updated
     too. "Skip this version" if you do not want a particular update.
   - AutoCAD shows a notice at start-up when an update is waiting:
-      ** RoadPro update 3.6.3 is available.  Type RDHUB to install it. **
+      ** RoadPro update 3.7.0 is available.  Type RDHUB to install it. **
   - New command RDHUB (ROADPROHUB) opens RoadPro Hub.
 
 =============================================================================
