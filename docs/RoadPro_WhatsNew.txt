@@ -29,6 +29,24 @@ NEXT RELEASE  -  AutoCAD plugin v3.7 : EASIER TO USE
     a gap on the outside of the corner and overlap on the inside.
   - RDHELP starts with the few commands most people need.
 
+  SPIRAL TRANSITION CURVES
+  New command RDSP (ROADSPIRAL) - select a road, then:
+  - Auto   : every bend becomes straight - spiral - arc - spiral -
+             straight. The spiral length follows the speed and radius
+             (AASHTO: at least 2 s of travel and a 0.20 m shift, at most a
+             1.0 m shift, and at least the superelevation runoff).
+  - Length : the same with one length you type for every bend.
+  - Remove : the bends become plain arcs again.
+  - Table  : start / end chainage, length, radius and A of each spiral.
+  The road is drawn again on the new centre line. Where two bends are too
+  close, their spirals are shortened (or the bend keeps its arc).
+  Spirals are clothoids drawn as short chords (about 1 mm from the true
+  curve); RoadPro remembers them, so the chords are not shown as straight
+  sections or alignment warnings, the superelevation builds up along each
+  spiral, RDR lists them (and a SPIRAL TRANSITIONS sheet in Excel), RDLX
+  writes true <Spiral> elements, and RDLXI reads LandXML spirals exactly
+  (they used to become straight lines).
+
   SUPERELEVATION ON BENDS
   New command RDSE (ROADSUPER) - select a road, then:
   - Settings : maximum superelevation (6 % usual), normal crossfall and
