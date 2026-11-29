@@ -97,6 +97,11 @@
 ;;;         another road; a failed live update no longer leaves RoadPro in
 ;;;         "live" mode; RDHUB without the Hub opens the website; the CSV
 ;;;         report keeps quotes; faster LandXML import; ROADPRORESET asks.
+;;;         A COPIED road centre line (COPY, or paste into another drawing)
+;;;         no longer erases the original road when it is rebuilt; RDP on a
+;;;         line that is already a road centre line is refused; a rebuild
+;;;         that draws nothing says so; LandXML export time fixed; numbers
+;;;         look the same whatever DIMZIN is; uninstall cleans the paths.
 ;;;  v3.6 : CLEAN TIE-IN - side roads now start where the kerb returns end;
 ;;;         ONE mouth surface hatch joins the main road hatch (no overlap,
 ;;;         no black wedges); shoulder bands and barricades are cut at the
@@ -349,7 +354,9 @@
 ;;----------------------------------------------------------------------------
 (defun rp:start ()
   (setq *rp:doc*    (vla-get-ActiveDocument (vlax-get-acad-object))
-        *rp:olderr* *error*
+        ;; v3.6.2 : never save our own handler (a run that did not finish would
+        ;; otherwise lose the user's *error* for the rest of the session)
+        *rp:olderr* (if (eq *error* rp:error) *rp:olderr* *error*)
         *error*     rp:error
         *rp:busy*   T
         *rp:ucs*    nil
@@ -359,8 +366,11 @@
         *rp:replay*   nil
         *rp:presetcl* nil
         *rp:sv*     (mapcar '(lambda (v) (cons v (getvar v)))
-                            '("CMDECHO" "PLINETYPE" "PLINEWID" "FILLETRAD" "PEDITACCEPT" "OSMODE")))
+                            '("CMDECHO" "PLINETYPE" "PLINEWID" "FILLETRAD" "PEDITACCEPT" "OSMODE" "DIMZIN")))
   (vla-StartUndoMark *rp:doc*)
+  ;; v3.6.2 : rtos follows DIMZIN - fixed so numbers, chainages and the
+  ;; LandXML date look the same in every drawing (8 = as acadiso.dwt)
+  (setvar "DIMZIN" 8)
   (setq *rp:mk0* (entlast) *rp:cset* nil *rp:cov* nil *rp:xc* nil *rp:lanes* nil *rp:cinx* nil)
   (setvar "CMDECHO" 0))
 
@@ -773,8 +783,15 @@
                 (princ (strcat "\n  Start chainage set from the alignment: " (rtos *rp:c3dsta* 2 3))))))
            ((rp:on "keep")
             (setq e (vlax-vla-object->ename (vla-Copy (vlax-ename->vla-object e))))
-            (princ "\n  The original line is kept - the road is built on a copy.")))
-         (if (and e (/= typ "LWPOLYLINE"))
+            ;; v3.6.2 : the copy of a road centre line carried that road's data
+            (if (rp:xget e) (rp:strip-road e))
+            (princ "\n  The original line is kept - the road is built on a copy."))
+           ;; v3.6.2 : a second road on a road centre line mixed the two roads up
+           ((rp:xget e)
+            (princ (strcat "\n  This line is already the centre line of road " (rp:xv "NAME" (rp:xget e)) "."
+                           "\n  Use RDB / RDC / RDER to change that road, or switch on \"keep the original line\" to build a new road on a copy."))
+            (setq e nil)))
+         (if (and e typ (/= typ "LWPOLYLINE"))
            (progn
              (setvar "PEDITACCEPT" 1)
              (command "_.PEDIT" e "")
@@ -1546,7 +1563,11 @@
   (regapp "ROADPRO")
   (entmod (append (entget e)
                   (list (list -3 (cons "ROADPRO"
-                                       (mapcar '(lambda (p) (cons 1000 (strcat (car p) "=" (cdr p))))
+                                       (mapcar '(lambda (p / s)
+                                                 ;; v3.6.2 : an xdata string holds 255 characters at most
+                                                 ;; (a longer road name made entmod fail : no road data)
+                                                 (setq s (strcat (car p) "=" (if (cdr p) (cdr p) "")))
+                                                 (cons 1000 (if (> (strlen s) 255) (substr s 1 255) s)))
                                                alst)))))))
 
 (defun rp:xget (e / x p)
@@ -1600,7 +1621,11 @@
 
 (defun rp:csv (f lst)
   (write-line
-    (rp:join (mapcar '(lambda (s) (strcat "\"" (rp:str-replace s "\"" "\"\"") "\"")) lst) ",")
+    (rp:join (mapcar '(lambda (s)
+                        ;; v3.6.2 : a number or an empty cell no longer stops the file half-written
+                        (setq s (cond ((= (type s) 'STR) s) ((null s) "") (T (vl-princ-to-string s))))
+                        (strcat "\"" (rp:str-replace s "\"" "\"\"") "\""))
+                     lst) ",")
     f))
 
 (defun rp:write-csv (path title rows crows srows secs signs wsto tsto jsto / f)
@@ -5796,10 +5821,10 @@
 
 (defun rp:lx-pt (p fac) (strcat (rtos (/ (cadr p) fac) 2 4) " " (rtos (/ (car p) fac) 2 4)))
 
-(defun rp:lx-date (/ cd s)
-  (setq s (rtos (getvar "CDATE") 2 6))
-  (list (strcat (substr s 1 4) "-" (substr s 5 2) "-" (substr s 7 2))
-        (strcat (substr s 10 2) ":" (substr s 12 2) ":" (substr s 14 2))))
+(defun rp:lx-date ()
+  ;; v3.6.2 : edtime, not rtos of CDATE (DIMZIN dropped the trailing zeros : "14:30:")
+  (list (menucmd "M=$(edtime,$(getvar,date),YYYY-MO-DD)")
+        (menucmd "M=$(edtime,$(getvar,date),HH:MM:SS)")))
 
 ;; Write the centre line e as a LandXML 1.2 alignment. Returns the path or nil
 (defun rp:lx-export (e path / data fac obj pd pts bul n i p0 p1 b d0 d1 st nm f th ch r ctr dt seg)
@@ -5851,6 +5876,11 @@
       path)))
 
 ;; ---- tiny XML helpers (enough for LandXML alignments) ----
+(defun rp:xml-unesc (s)
+  (foreach p '(("&lt;" . "<") ("&gt;" . ">") ("&quot;" . "\"") ("&apos;" . "'") ("&amp;" . "&"))
+    (setq s (rp:str-replace s (car p) (cdr p))))
+  s)
+
 (defun rp:xml-attr (el nm / i j)
   (if (setq i (vl-string-search (strcat " " nm "=\"") el))
     (progn (setq i (+ i (strlen nm) 3) j (vl-string-search "\"" el i)) (substr el (1+ i) (- j i)))))
@@ -5896,11 +5926,12 @@
         (setq warn (cons "the file is in feet - coordinates are read as they are" warn)))
       (rp:mklayer "ROAD-LANDXML" 140 nil 35)
       (setq p 0)
-      (while (setq i (vl-string-search "<Alignment " s p))
-        (setq j  (vl-string-search "</Alignment>" s i)
-              al (substr s (1+ i) (- (+ j 12) i))
+      (while (and (setq i (vl-string-search "<Alignment " s p))
+                  (or (setq j (vl-string-search "</Alignment>" s i))
+                      (progn (setq warn (cons "an alignment is not closed (</Alignment> missing) - the rest of the file is skipped" warn)) nil)))
+        (setq al (substr s (1+ i) (- (+ j 12) i))
               p  (+ j 12)
-              nm (rp:xml-attr al "name")
+              nm (rp:xml-unesc (if (rp:xml-attr al "name") (rp:xml-attr al "name") "ALIGNMENT"))
               sta (atof (if (rp:xml-attr al "staStart") (rp:xml-attr al "staStart") "0"))
               g  (rp:xml-child al "CoordGeom")
               pts nil bul nil a 0)
@@ -6075,7 +6106,7 @@
 ;; rp:rebuild : see the v3.5 operation log section (replays widenings, tapers, junctions, roundabouts)
 
 (defun rp:pick-road (msg / sel)
-  (while (and (setq sel (entsel msg)) (not (rp:xget (car sel))))
+  (while (and (setq sel (entsel msg)) (not (rp:road-sel (car sel))))
     (princ "\n  No RoadPro data on this object - select the centre line of a RoadPro road."))
   sel)
 
@@ -8419,10 +8450,66 @@
     (if (and geo (rp:geom-same geo (rp:pldata o)))
       (vla-TransformBy o tr))))
 
+;;---------------------------------------------------------------------------
+;;  v3.6.2 : COPIED CENTRE LINES.  COPY / COPYCLIP of a road centre line also
+;;  copies its RoadPro data, i.e. the list of the ORIGINAL road's objects. A
+;;  rebuild or live update of the copy then erased the original road. The
+;;  copy now keeps only its settings and becomes a road of its own.
+;;---------------------------------------------------------------------------
+;; remove every RoadPro mark from e (xdata and data), e.g. a copy to build on
+(defun rp:strip-road (e / obj)
+  (setq obj (vlax-ename->vla-object e))
+  (foreach k (vlax-ldata-list obj)
+    (if (wcmatch (strcase (car k)) "ROADPRO_*,RPJHEAD") (vlax-ldata-delete obj (car k))))
+  (entmod (append (entget e) '((-3 ("ROADPRO"))))))
+
+;; handle a < handle b (hex text, as AutoCAD hands them out)
+(defun rp:hex< (a b)
+  (if (= (strlen a) (strlen b)) (< (strcase a) (strcase b)) (< (strlen a) (strlen b))))
+
+;; T when road e is a copy of another road's centre line (and resets it)
+(defun rp:copy-check (e / obj h own first ss i x cp)
+  (setq obj (vlax-ename->vla-object e)
+        h   (vla-get-Handle obj)
+        own (vlax-ldata-get obj "ROADPRO_OWNER"))
+  (cond
+    ((= own h) nil)
+    (own (setq cp T))
+    ;; built before v3.6.2 : a copy shares the first object with an older centre line
+    ((setq first (car (vlax-ldata-get obj "ROADPRO_ALL")))
+     (if (setq ss (ssget "_X" '((0 . "LWPOLYLINE") (-3 ("ROADPRO")))))
+       (progn
+         (setq i 0)
+         (repeat (sslength ss)
+           (setq x (ssname ss i) i (1+ i))
+           (if (and (not (eq x e))
+                    (= (car (vlax-ldata-get (vlax-ename->vla-object x) "ROADPRO_ALL")) first)
+                    (rp:hex< (cdr (assoc 5 (entget x))) h))
+             (setq cp T)))))
+     (if (not cp) (vlax-ldata-put obj "ROADPRO_OWNER" h))))
+  (if cp
+    (progn
+      (foreach k (vlax-ldata-list obj)
+        (if (and (wcmatch (strcase (car k)) "ROADPRO_*,RPJHEAD") (/= (strcase (car k)) "ROADPRO_SET"))
+          (vlax-ldata-delete obj (car k))))
+      (vlax-ldata-put obj "ROADPRO_ALL" (list h))
+      (vlax-ldata-put obj "ROADPRO_OPSV" 1)
+      (vlax-ldata-put obj "ROADPRO_OWNER" h)
+      (rp:geom-store e)
+      (rp:xput e (vl-remove-if '(lambda (x) (= (car x) "JMAIN")) (rp:xget e)))
+      (princ (strcat "\n  This centre line is a COPY of another road : it is now a road of its own (same settings)."
+                     "\n  The original road is not changed. Objects copied together with the line are not part of it -"
+                     "\n  erase them, then type RDB to draw this road (widenings / junctions of the original are not copied)."))
+      T)))
+
+;; a RoadPro road picked by the user (checked for a copy)
+(defun rp:road-sel (e) (if (rp:xget e) (progn (rp:copy-check e) T)))
+
 ;; end of every build : version mark, geometry, live reactor
 (defun rp:run-done (cl / obj)
   (setq obj (vlax-ename->vla-object cl))
   (vlax-ldata-put obj "ROADPRO_OPSV" 1)
+  (vlax-ldata-put obj "ROADPRO_OWNER" (vla-get-Handle obj))   ; v3.6.2 : finds copied centre lines
   (rp:geom-store cl)
   (rp:live-attach cl))
 
@@ -8450,9 +8537,14 @@
   (setq *rp:presetcl* e
         res (rp:with-settings (append snap '(("rmode" . "0") ("report" . "0") ("xsec" . "0") ("keep" . "0"))) 'rp:run)
         *rp:presetcl* nil)
-  (if (vl-catch-all-error-p res)
-    (progn (princ (strcat "\n** Rebuild failed: " (vl-catch-all-error-message res) " - type U to undo.")) nil)
-    T))
+  (cond
+    ((vl-catch-all-error-p res)
+     (princ (strcat "\n** Rebuild failed: " (vl-catch-all-error-message res) " - type U to undo.")) nil)
+    ;; v3.6.2 : rp:run stopped without an error (setting not valid, line refused) :
+    ;; the old road was already erased, so say so instead of "Road rebuilt"
+    ((not (vlax-ldata-get (vlax-ename->vla-object e) "ROADPRO_OPSV"))
+     (princ "\n** The road was not drawn again (see the message above) - type U to get the old road back.") nil)
+    (T T)))
 
 (defun rp:replay-w () (rp:widen-run *rp:re*))
 (defun rp:replay-t () (rp:taper-run *rp:re*))
@@ -8524,6 +8616,7 @@
 ;; Rebuild road e from its centre line as it is now, with snapshot snap
 ;; (nil = the road's stored settings). Returns T when rebuilt.
 (defun rp:rebuild (e snap / obj data nw nt nj go lst res grp)
+  (rp:copy-check e)
   (setq obj  (vlax-ename->vla-object e)
         data (rp:xget e))
   (if (null snap) (setq snap (vlax-ldata-get obj "ROADPRO_SET")))
@@ -8618,9 +8711,12 @@
      (vla-SendCommand (vla-get-ActiveDocument (vlax-get-acad-object)) "ROADPROLIVEUPDATE "))))
 
 ;; one edited centre line : returns the roads that were handled
-(defun rp:live-process (e / obj geo pd top tr grp)
-  (setq obj (vlax-ename->vla-object e)
-        geo (vlax-ldata-get obj "ROADPRO_GEOM"))
+(defun rp:live-process (e)
+  ;; v3.6.2 : a copied centre line is made a road of its own, not rebuilt over the original
+  (if (rp:copy-check e) (list e) (rp:live-process2 e (vlax-ename->vla-object e))))
+
+(defun rp:live-process2 (e obj / geo pd top tr grp)
+  (setq geo (vlax-ldata-get obj "ROADPRO_GEOM"))
   (if (rp:cl-tangentize obj)
     (princ "\n  RoadPro live update : curve kept tangent to the straights (radius as edited)."))
   (setq pd  (rp:pldata obj))
@@ -8754,6 +8850,17 @@
       (if ask (princ "\n  RoadPro was not installed - type RDINSTALL to try again."))
       nil)))
 
+;; path list "a;b;c" without entry d (any letter case, with or without a final \)
+(defun rp:path-remove (lst d / out x i)
+  (setq d (strcase (vl-string-right-trim "\\" d)))
+  (while (/= lst "")
+    (setq i   (vl-string-search ";" lst)
+          x   (if i (substr lst 1 i) lst)
+          lst (if i (substr lst (+ i 2)) ""))
+    (if (and (/= x "") (/= (strcase (vl-string-right-trim "\\" x)) d))
+      (setq out (cons x out))))
+  (rp:join (reverse out) ";"))
+
 (defun rp:uninstall (/ key n i v keep k dir0 files sp)
   (setq key (rp:startup-key)
         n   (atoi (if (setq v (vl-registry-read key "NumStartup")) v "0"))
@@ -8769,9 +8876,10 @@
   (setq dir0  (rp:inst-dir)
         files (vla-get-Files (vla-get-Preferences (vlax-get-acad-object)))
         sp    (vla-get-SupportPath files))
-  (if (vl-string-search (strcase (strcat dir0 ";")) (strcase sp))
-    (vl-catch-all-apply 'vla-put-SupportPath
-                        (list files (vl-string-subst "" (strcat dir0 ";") sp))))
+  ;; v3.6.2 : removed wherever it is in the list (was only when it came first), trusted paths too
+  (vl-catch-all-apply 'vla-put-SupportPath (list files (rp:path-remove sp dir0)))
+  (if (getvar "TRUSTEDPATHS")
+    (vl-catch-all-apply 'setvar (list "TRUSTEDPATHS" (rp:path-remove (getvar "TRUSTEDPATHS") dir0))))
   (setenv (rp:instkey) "")
   (setenv "RoadPro_instskip" *rp:ver*)
   (princ (strcat "\n  RoadPro removed from the Startup Suite. The files stay in " dir0 " (delete them by hand if you wish)."))
@@ -8919,7 +9027,7 @@
   (rp:linetypes)
   (rp:layers)
   (while (and (setq sel (entsel "\nSelect the road centre line (layer ROAD-CL): "))
-              (not (rp:xget (car sel))))
+              (not (rp:road-sel (car sel))))
     (princ "\n  No RoadPro data on this object - select the centre line of a RoadPro road."))
   (if sel (rp:report-make (car sel) T))
   (rp:finish))
@@ -8935,7 +9043,7 @@
   (rp:layers)
   (setq *rp:hatches* nil)
   (while (and (setq sel (entsel "\nSelect the road centre line (layer ROAD-CL): "))
-              (not (rp:xget (car sel))))
+              (not (rp:road-sel (car sel))))
     (princ "\n  No RoadPro data on this object - select the centre line of a RoadPro road."))
   (if sel
     (progn
@@ -8970,7 +9078,7 @@
   (rp:linetypes)
   (rp:layers)
   (while (and (setq sel (entsel "\nSelect the road centre line (layer ROAD-CL): "))
-              (not (rp:xget (car sel))))
+              (not (rp:road-sel (car sel))))
     (princ "\n  No RoadPro data on this object - select the centre line of a RoadPro road."))
   (if sel
     (progn
@@ -9003,7 +9111,7 @@
   (rp:linetypes)
   (rp:layers)
   (while (and (setq sel (entsel "\nSelect the road centre line (layer ROAD-CL): "))
-              (not (rp:xget (car sel))))
+              (not (rp:road-sel (car sel))))
     (princ "\n  No RoadPro data on this object - select the centre line of a RoadPro road."))
   (if sel
     (progn
@@ -9024,7 +9132,7 @@
   (rp:linetypes)
   (rp:layers)
   (while (and (setq sel (entsel "\nSelect the road centre line (layer ROAD-CL): "))
-              (not (rp:xget (car sel))))
+              (not (rp:road-sel (car sel))))
     (princ "\n  No RoadPro data on this object - select the centre line of a RoadPro road."))
   (if sel
     (progn
@@ -9052,7 +9160,7 @@
   (rp:linetypes)
   (rp:layers)
   (while (and (setq sel (entsel "\nSelect the road centre line (layer ROAD-CL): "))
-              (not (rp:xget (car sel))))
+              (not (rp:road-sel (car sel))))
     (princ "\n  No RoadPro data on this object - select the centre line of a RoadPro road."))
   (if sel
     (progn
@@ -9081,7 +9189,7 @@
   (rp:layers)
   (setq *rp:presetcl* nil)
   (while (and (setq sel (entsel "\nSelect the MAIN road centre line (layer ROAD-CL): "))
-              (not (rp:xget (car sel))))
+              (not (rp:road-sel (car sel))))
     (princ "\n  No RoadPro data on this object - select the centre line of a RoadPro road."))
   (if sel
     (progn
@@ -9111,7 +9219,7 @@
   (rp:linetypes)
   (rp:layers)
   (while (and (setq sel (entsel "\nSelect the road centre line (layer ROAD-CL): "))
-              (not (rp:xget (car sel))))
+              (not (rp:road-sel (car sel))))
     (princ "\n  No RoadPro data on this object - select the centre line of a RoadPro road."))
   (if sel
     (progn

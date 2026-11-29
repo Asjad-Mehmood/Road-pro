@@ -43,6 +43,16 @@ and CI tests a real update from this version to the next one.
 | P6 | ROADPRORESET reset ~250 settings with no question. | A typo wipes every saved setting. | Asks Yes / No (default No). |
 | P7 | Header and RDHELP said "run Install_RoadPro.bat". | That file no longer exists. | They now name RoadPro_Setup.exe. |
 | P8 | Dead code: `rp:jbar-remove`, `rp:aadd`, `rp:ver-newer`, `rp:ver-list` were never called. | Confusing to maintain. | Removed. |
+| P9 | COPY of a road centre line (or copy-paste into another drawing) also copies its `ROADPRO_*` data: the list of the **original** road's object handles, its junction links and its operation log. | RDB, RDC, RDER or a live edit of the copy **erased the original road's objects**. Pasted into another drawing, the handles point to **unrelated objects**, which were erased. | Every build stores `ROADPRO_OWNER` (the centre line's own handle). A line whose owner differs is a copy: it keeps only its settings and becomes a road of its own. Roads built before: a copy is found by sharing the first object with an older centre line. Every road pick (`rp:road-sel`), rebuild and live update checks this. |
+| P10 | RDP with "Select existing" on a line that is already a road centre line built a second road on it (two roads' data on one line). With "keep the original line" the copy carried the old road's data. | Mixed-up roads; a later rebuild deletes both. | Refused with a message; the kept copy is cleaned first (`rp:strip-road`). |
+| P11 | `rp:rebuild-one` reported success whenever `rp:run` did not raise an error. `rp:run` also stops quietly (invalid corridor settings, radius too small). | Old road erased, nothing drawn, and the message said "Road rebuilt". | Success is checked (`ROADPRO_OPSV` set by the build); otherwise "type U to get the old road back". |
+| P12 | `rp:lx-date` built the LandXML time from `(rtos CDATE 2 6)`, which follows DIMZIN. | With DIMZIN 8 (acadiso), 14:30:00 became `"14:30:"`: an invalid LandXML time. | `edtime` formats the date and time. |
+| P13 | `rtos` output followed each drawing's DIMZIN (0 in acad.dwt, 8 in acadiso.dwt, 4 drops the leading zero). | Reports, labels and tables looked different from drawing to drawing (`.5`, `150.000`, `150`). | DIMZIN is set to 8 while a RoadPro command runs and restored after. |
+| P14 | `rp:start` saved `*error*` even when it was already RoadPro's handler. | After a run that did not finish, the user's own `*error*` was lost for the session. | Saved only when it is not RoadPro's. |
+| P15 | xdata strings are limited to 255 characters; `rp:xput` did not check. | A long road name made `entmod` fail silently: the road had no data. | Values are cut to 255 characters. |
+| P16 | `rp:csv` failed on a cell that was a number or nil, with the file left open. | Half-written CSV, file locked until AutoCAD closes. | Every cell is turned into text first. |
+| P17 | RDUNINSTALL removed the folder from the support path only when it came first, and left it in TRUSTEDPATHS. | RoadPro still trusted / on the path after uninstall. | `rp:path-remove` takes it out anywhere, from both lists. |
+| P18 | LandXML import: a file without `</Alignment>` stopped with an error; names kept `&amp;`. | Error instead of a message; wrong road names. | Message for the damaged file; names unescaped. |
 
 ### RoadPro Hub
 
