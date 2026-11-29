@@ -65,6 +65,9 @@ jobs:
       - name: Check the AutoCAD plugin (brackets, undefined functions, leaked variables)
         run: python tools/check_lisp.py plugin/RoadPro.bundle/Contents/RoadPro.lsp
 
+      - name: Run the plugin's functions (Startup Suite cleanup, corner clip, arrows)
+        run: python tools/test_lisp.py
+
       - name: Unit tests
         run: dotnet test hub/tests/RoadPro.Hub.Core.Tests/RoadPro.Hub.Core.Tests.csproj -c Release --logger "console;verbosity=normal"
 
