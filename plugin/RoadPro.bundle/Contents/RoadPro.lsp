@@ -102,6 +102,10 @@
 ;;;         line that is already a road centre line is refused; a rebuild
 ;;;         that draws nothing says so; LandXML export time fixed; numbers
 ;;;         look the same whatever DIMZIN is; uninstall cleans the paths.
+;;;  v3.7 : SPIRALS (RDSP) - clothoid transitions on every bend (length by
+;;;         speed and radius, AASHTO, or typed), the road is rebuilt on
+;;;         them; superelevation runs over the spiral; report table;
+;;;         LandXML exports true <Spiral> elements and imports them exactly.
 ;;;  v3.7 : SUPERELEVATION (RDSE) - the road tilts on every bend: rate by
 ;;;         radius and speed (AASHTO), runoff / runout, checks; RDX
 ;;;         sections tilt, RDR has the table and the edge levels follow;
@@ -1787,10 +1791,14 @@
 ;;----------------------------------------------------------------------------
 ;;  Straight sections : list of (dist-start dist-end direction-angle P1 P2)
 ;;----------------------------------------------------------------------------
-(defun rp:straights (o / n i p1 p2 lst)
-  (setq n (fix (+ 0.5 (vlax-curve-getEndParam o))) i 0)
+(defun rp:straights (o / n i p1 p2 lst rr dm)
+  (setq n (fix (+ 0.5 (vlax-curve-getEndParam o))) i 0
+        rr (rp:sp-recs o))                                  ; v3.7 : spiral chords are not straights
   (repeat n
-    (if (< (abs (vla-GetBulge o i)) 1e-9)
+    (if (and (< (abs (vla-GetBulge o i)) 1e-9)
+             (or (null rr)
+                 (progn (setq dm (* 0.5 (+ (vlax-curve-getDistAtParam o i) (vlax-curve-getDistAtParam o (1+ i)))))
+                        (not (vl-some '(lambda (x) (and (> dm (car x)) (< dm (cadr x)))) rr)))))
       (progn
         (setq p1 (vlax-curve-getPointAtParam o i)
               p2 (vlax-curve-getPointAtParam o (1+ i)))
@@ -2295,8 +2303,12 @@
                            sched)
                    (list (list "-" "No sign schedule" "" "" "" "" "" ""))))
       ;; ---- v3.7 : vertical alignment and levels ----
-      (setq rows (append rows (rp:prof-report-rows e) (rp:se-rows e nil))
+      (setq rows (append rows (rp:sp-rows e nil) (rp:prof-report-rows e) (rp:se-rows e nil))
             *rp:csv-extra* (append
+                             (if (setq lv (rp:sp-rows e T))
+                               (list (list "SPIRAL TRANSITIONS"
+                                           '("No" "Spiral" "Turn" "From chainage" "To chainage" "Length (m)" "Radius (m)" "A (m)")
+                                           lv)))
                              (if (setq lv (rp:se-rows e T))
                                (list (list "SUPERELEVATION"
                                            '("Curve" "Turn" "Radius (m)" "e (%)" "Runoff (m)" "Runout (m)"
@@ -6032,7 +6044,7 @@
 (defun rp:cl-check (pts bul closed fac hw st / segs n i j s s2 out d dv ch ca cb hit ip ns)
   (setq segs (rp:seg-list pts bul closed) n (length segs) d 0.0 i 0)
   (foreach s segs
-    (if (< (nth 3 s) (* 1.0 fac))
+    (if (and (< (nth 3 s) (* 1.0 fac)) (not (rp:in-spiral (+ d (* 0.5 (nth 3 s))))))
       (setq out (cons (strcat "very short segment (" (rtos (/ (nth 3 s) fac) 2 3) " m) at CH " (rp:chfmt (+ st (/ d fac)))) out)))
     (if (and (> (abs (caddr s)) 1e-9) (< (nth 6 s) hw))
       (setq out (cons (strcat "curve at CH " (rp:chfmt (+ st (/ d fac))) " has R " (rtos (/ (nth 6 s) fac) 2 2)
@@ -6042,7 +6054,7 @@
       (progn
         (setq s2 (nth (rem (1+ i) n) segs)
               dv (abs (rp:angdiff (nth 5 s) (nth 4 s2))))
-        (if (and (> dv (/ pi 360.0)) (or (< (1+ i) n) closed))
+        (if (and (> dv (/ pi 360.0)) (or (< (1+ i) n) closed) (not (rp:in-spiral d)))
           (setq out (cons (strcat "sharp bend of " (rtos (* 180.0 (/ dv pi)) 2 1) " deg at CH "
                                   (rp:chfmt (+ st (/ d fac))) " with no curve") out)))))
     (setq i (1+ i)))
@@ -6070,7 +6082,9 @@
     (progn (setvar "FILLETRAD" rc) (command "_.FILLET" "_P" cl)))
   (setq obj  (vlax-ename->vla-object cl)
         pd   (rp:pldata obj)
+        *rp:spr* (rp:sp-recs obj)
         msgs (rp:cl-check (car pd) (cadr pd) (vlax-curve-isClosed obj) fac hw (rp:num "chst"))
+        *rp:spr* nil
         go   T)
   (foreach m msgs (princ (strcat "\n  Alignment check: " m)))
   (if (and (> rc 0.0) (vl-some '(lambda (m) (wcmatch m "sharp bend*")) msgs))
@@ -6154,7 +6168,7 @@
         (menucmd "M=$(edtime,$(getvar,date),HH:MM:SS)")))
 
 ;; Write the centre line e as a LandXML 1.2 alignment. Returns the path or nil
-(defun rp:lx-export (e path / data fac obj pd pts bul n i p0 p1 b d0 d1 st nm f th ch r ctr dt seg)
+(defun rp:lx-export (e path / data fac obj pd pts bul n i p0 p1 b d0 d1 st nm f th ch r ctr dt seg recs sx)
   (setq data (rp:xget e)
         fac  (if (> (atof (rp:xv "FAC" data)) 0.0) (atof (rp:xv "FAC" data)) (if (= (rp:val "units") "1") 1000.0 1.0))
         obj  (vlax-ename->vla-object e)
@@ -6180,11 +6194,14 @@
                                "\" staStart=\"" (rtos st 2 4) "\" desc=\"RoadPro centre line\">")
                        "      <CoordGeom>")
         (write-line l f))
-      (setq i 0)
+      (setq i 0 recs (rp:sp-recs obj))
       (repeat (if (vlax-curve-isClosed obj) n (1- n))
         (setq p0 (nth i pts) p1 (nth (rem (1+ i) n) pts) b (nth i bul)
-              d0 (vlax-curve-getDistAtParam obj i) d1 (vlax-curve-getDistAtParam obj (1+ i)))
-        (if (> (distance p0 p1) 1e-9)
+              d0 (vlax-curve-getDistAtParam obj i) d1 (vlax-curve-getDistAtParam obj (1+ i))
+              ;; v3.7 : the chords of a spiral are written as one true <Spiral>
+              sx (vl-some '(lambda (x) (if (and (> d0 (- (car x) 1e-6)) (< d0 (- (cadr x) 1e-6))) x)) recs))
+        (if (and sx (< (abs (- d0 (car sx))) 1e-6)) (write-line (rp:lx-spiral obj sx st fac) f))
+        (if (and (not sx) (> (distance p0 p1) 1e-9))
           (if (< (abs b) 1e-9)
             (write-line (strcat "        <Line staStart=\"" (rtos (+ st (/ d0 fac)) 2 4) "\" length=\"" (rtos (/ (- d1 d0) fac) 2 4)
                                 "\"><Start>" (rp:lx-pt p0 fac) "</Start><End>" (rp:lx-pt p1 fac) "</End></Line>") f)
@@ -6204,6 +6221,46 @@
       (foreach l '("    </Alignment>" "  </Alignments>" "</LandXML>") (write-line l f))
       (close f)
       path)))
+
+;; v3.7 : <Spiral> element of spiral record x of obj
+(defun rp:lx-spiral (obj x st fac / pa pb ia ib ua ub q pi0)
+  (setq pa (vlax-curve-getPointAtDist obj (car x))
+        pb (vlax-curve-getPointAtDist obj (cadr x))
+        ia (vlax-curve-getParamAtDist obj (car x))
+        ib (vlax-curve-getParamAtDist obj (cadr x))
+        ua (vlax-curve-getFirstDeriv obj (max (vlax-curve-getStartParam obj) (- ia 1e-4)))
+        ub (vlax-curve-getFirstDeriv obj (min (vlax-curve-getEndParam obj) (+ ib 1e-4)))
+        pi0 (inters (rp:p2 pa) (list (+ (car pa) (car ua)) (+ (cadr pa) (cadr ua)))
+                    (rp:p2 pb) (list (+ (car pb) (car ub)) (+ (cadr pb) (cadr ub))) nil))
+  (if (null pi0) (setq pi0 (rp:p2 (vlax-curve-getPointAtDist obj (* 0.5 (+ (car x) (cadr x)))))))
+  (strcat "        <Spiral length=\"" (rtos (/ (nth 3 x) fac) 2 4)
+          "\" radiusStart=\"" (if (nth 5 x) "INF" (rtos (/ (nth 2 x) fac) 2 4))
+          "\" radiusEnd=\"" (if (nth 5 x) (rtos (/ (nth 2 x) fac) 2 4) "INF")
+          "\" rot=\"" (if (> (nth 4 x) 0) "ccw" "cw") "\" spiType=\"clothoid\" staStart=\""
+          (rtos (+ st (/ (car x) fac)) 2 4) "\"><Start>" (rp:lx-pt pa fac) "</Start><PI>" (rp:lx-pt pi0 fac)
+          "</PI><End>" (rp:lx-pt pb fac) "</End></Spiral>"))
+
+;; v3.7 : points inside a LandXML clothoid from st to en (drawing units).
+;; Heading at the start from the PI; curvature changes evenly from k0 to k1.
+;; The small numeric drift is spread so the last point lands on en.
+(defun rp:lx-spiral-pts (st en pi0 len r0 r1 sg fac / l k0 k1 m h ph x y j i u out er)
+  (setq l  (* fac len)
+        k0 (if r0 (/ 1.0 (* fac r0)) 0.0)
+        k1 (if r1 (/ 1.0 (* fac r1)) 0.0)
+        m  (max 8 (fix (+ 0.999 (/ l (* 1.2 fac)))))
+        h  (/ l (* 20.0 m))
+        x  (car st) y (cadr st) j 0)
+  (repeat m
+    (repeat 20
+      (setq u  (+ (* j h) (* 0.5 h))
+            ph (+ (angle st pi0) (* sg (+ (* k0 u) (/ (* (- k1 k0) u u) (* 2.0 l)))))
+            x  (+ x (* h (cos ph))) y (+ y (* h (sin ph))) j (1+ j)))
+    (setq out (cons (list x y) out)))
+  (setq out (reverse out)
+        er  (list (- (car en) x) (- (cadr en) y)) i 0)
+  (mapcar '(lambda (p) (setq i (1+ i))
+             (list (+ (car p) (* (car er) (/ (float i) m))) (+ (cadr p) (* (cadr er) (/ (float i) m)))))
+          (reverse (cdr (reverse out)))))
 
 ;; v3.7 : LandXML <Profile> lines of road e (nil when it has no profile)
 (defun rp:lx-profile (e nm / pv gl out)
@@ -6297,7 +6354,7 @@
       (list tag i (+ j (strlen tag) 3)))))
 
 ;; Read all alignments of a LandXML file as polylines. Returns ((ename name sta) ...)
-(defun rp:lx-import (path / f s l fac a i j al nm sta g p el tg pts bul st en c rot a0 a1 sw warn out lay o v)
+(defun rp:lx-import (path / f s l fac a i j al nm sta g p el tg pts bul st en c rot a0 a1 sw warn out lay o v r0 r1 sl sps)
   (setq fac (if (= (rp:val "units") "1") 1000.0 1.0) s "")
   (if (setq f (open path "r"))
     (progn
@@ -6318,7 +6375,7 @@
               nm (rp:xml-unesc (if (rp:xml-attr al "name") (rp:xml-attr al "name") "ALIGNMENT"))
               sta (atof (if (rp:xml-attr al "staStart") (rp:xml-attr al "staStart") "0"))
               g  (rp:xml-child al "CoordGeom")
-              pts nil bul nil a 0)
+              pts nil bul nil a 0 sps nil)
         (while (and g (setq el (rp:lx-next g a)))
           (setq tg (car el) a (caddr el)
                 el (substr g (1+ (cadr el)) (- (caddr el) (cadr el)))
@@ -6343,11 +6400,35 @@
                                 (rem (+ (- a1 a0) (* 4.0 pi)) (* 2.0 pi))))
                      (setq bul (cons (/ (sin (* 0.25 sw)) (cos (* 0.25 sw))) (cdr bul))))))
                 ((= tg "Spiral")
-                 (setq warn (cons (strcat nm ": spiral replaced by a straight chord") warn))))
+                 ;; v3.7 : drawn as a true clothoid (short chords) and remembered as a spiral
+                 (setq c  (rp:lx-xy (rp:xml-child el "PI") fac)
+                       r0 (rp:xml-attr el "radiusStart") r1 (rp:xml-attr el "radiusEnd")
+                       r0 (if (and r0 (/= (strcase r0) "INF") (> (atof r0) 0.0)) (atof r0))
+                       r1 (if (and r1 (/= (strcase r1) "INF") (> (atof r1) 0.0)) (atof r1))
+                       sl (atof (if (rp:xml-attr el "length") (rp:xml-attr el "length") "0")))
+                 (if (and c (> sl 0.0) (or r0 r1))
+                   (progn
+                     (foreach q (rp:lx-spiral-pts st en c sl r0 r1 (if (= (rp:xml-attr el "rot") "cw") -1.0 1.0) fac)
+                       (setq pts (cons q pts) bul (cons 0.0 bul)))
+                     (setq sps (cons (list st en (* fac (if (and r0 r1) (min r0 r1) (if r1 r1 r0))) (* fac sl)
+                                           (if (= (rp:xml-attr el "rot") "cw") -1 1)
+                                           (or (null r0) (and r1 (> r0 r1))))
+                                     sps)))
+                   (setq warn (cons (strcat nm ": spiral without PI or radius - replaced by a straight chord") warn)))))
               (setq pts (cons en pts) bul (cons 0.0 bul)))))
         (if (cdr pts)
           (progn
             (setq o (rp:mkpl (mapcar 'list (reverse pts) (reverse bul)) "ROAD-LANDXML" 0.0 nil))
+            ;; v3.7 : its spirals, for the road built on it
+            (if sps
+              (vlax-ldata-put o "ROADPRO_SPIRALS"
+                              (list (vlax-curve-getDistAtParam o (vlax-curve-getEndParam o))
+                                    (fix (+ 0.5 (vlax-curve-getEndParam o)))
+                                    (mapcar '(lambda (x) (list (vlax-curve-getDistAtPoint o (rp:p3l (car x)))
+                                                               (vlax-curve-getDistAtPoint o (rp:p3l (cadr x)))
+                                                               (nth 2 x) (nth 3 x) (nth 4 x) (nth 5 x)))
+                                            (reverse sps)))))
+            (setq sps nil)
             ;; v3.7 : its profile and ground go with the line, the road built on it takes them over
             (setq v (rp:lx-read-profile al))
             (if (cdr (car v))
@@ -8753,7 +8834,7 @@
   (setq obj (vlax-ename->vla-object e))
   (foreach k (vlax-ldata-list obj)
     (if (and (wcmatch (strcase (car k)) "ROADPRO_*")
-             (not (member (strcase (car k)) '("ROADPRO_PROFILE" "ROADPRO_GROUND" "ROADPRO_SUPER")))   ; v3.7 : levels stay
+             (not (member (strcase (car k)) '("ROADPRO_PROFILE" "ROADPRO_GROUND" "ROADPRO_SUPER" "ROADPRO_SPIRALS")))   ; v3.7 : levels stay
              (or (not keepset) (/= (strcase (car k)) "ROADPRO_SET")))
       (vlax-ldata-delete obj (car k)))))
 
@@ -8852,7 +8933,8 @@
 (defun rp:strip-road (e / obj)
   (setq obj (vlax-ename->vla-object e))
   (foreach k (vlax-ldata-list obj)
-    (if (wcmatch (strcase (car k)) "ROADPRO_*,RPJHEAD") (vlax-ldata-delete obj (car k))))
+    (if (and (wcmatch (strcase (car k)) "ROADPRO_*,RPJHEAD") (/= (strcase (car k)) "ROADPRO_SPIRALS"))
+      (vlax-ldata-delete obj (car k))))
   (entmod (append (entget e) '((-3 ("ROADPRO"))))))
 
 ;; handle a < handle b (hex text, as AutoCAD hands them out)
@@ -8883,7 +8965,7 @@
     (progn
       (foreach k (vlax-ldata-list obj)
         (if (and (wcmatch (strcase (car k)) "ROADPRO_*,RPJHEAD")
-                 (not (member (strcase (car k)) '("ROADPRO_SET" "ROADPRO_PROFILE" "ROADPRO_GROUND" "ROADPRO_SUPER"))))
+                 (not (member (strcase (car k)) '("ROADPRO_SET" "ROADPRO_PROFILE" "ROADPRO_GROUND" "ROADPRO_SUPER" "ROADPRO_SPIRALS"))))
           (vlax-ldata-delete obj (car k))))
       (vlax-ldata-put obj "ROADPRO_ALL" (list h))
       (vlax-ldata-put obj "ROADPRO_OPSV" 1)
@@ -9356,6 +9438,7 @@
    ("RDX"     "ROADXSEC"        "Cross sections to corridor limit, pro dimensions + level table")
    ("RDPF"    "ROADPROFILE"     "Road profile : levels, vertical curves, long section, 3D line")
    ("RDSE"    "ROADSUPER"       "Superelevation on bends : rates, runoff, sections, diagram")
+   ("RDSP"    "ROADSPIRAL"      "Spiral transition curves (clothoids) on every bend")
    ("RDW"     "ROADWIDEN"       "Lane widening")
    ("RDT"     "ROADTAPER"       "Road taper (wider / narrower)")
    ("RDJ"     "ROADJUNCTION"    "Junction : kerb returns, Saudi standard, or roundabout")
@@ -9404,6 +9487,7 @@
                ("RDX"  "Cross section drawing")
                ("RDPF" "Levels : road profile and long section")
                ("RDSE" "Bends : tilt the road on curves (superelevation)")
+               ("RDSP" "Bends : smooth spiral transitions in and out of curves")
                ("RDJ"  "Add a junction or a roundabout")
                ("U"    "Undo the last RoadPro command"))
     (princ (strcat "\n  " (rp:pad (car c) 8) (cadr c))))
@@ -10217,7 +10301,7 @@
 ;; superelevation of road e : list of
 ;; (n dir R(m) e Lr(m) Lt(m) a b F1 F2 rate) per curve, a b F1 F2 in drawing units,
 ;; rate = slope change per metre ; plus *rp:se-nc* = normal crossfall (fraction)
-(defun rp:se-table (e / obj sp data fac hw emax nc v dl i r ee lr lt a b f1 f2 out)
+(defun rp:se-table (e / obj sp data fac hw emax nc v dl i r ee lr lt a b f1 f2 out sr ls)
   (setq obj (vlax-ename->vla-object e) sp (vlax-ldata-get obj "ROADPRO_SUPER"))
   (if sp
     (progn
@@ -10226,11 +10310,20 @@
             hw   (* 0.5 (atof (rp:xv "W" data)))
             emax (/ (car sp) 100.0) nc (/ (cadr sp) 100.0) v (caddr sp)
             dl   (/ (rp:spd-tab *rp:relgr* v) 100.0)
-            *rp:se-nc* nc i 0)
+            *rp:se-nc* nc i 0
+            sr   (rp:sp-recs obj))
       (foreach c (rp:curves obj)
         (setq i  (1+ i)
               r  (/ (nth 2 c) fac)
               ee (rp:se-rate r v emax nc))
+        ;; v3.7 : a bend with spirals : the runoff is the spiral, full super from SC to CS
+        (setq ls nil)
+        (foreach x sr
+          (if (or (< (abs (- (cadr x) (car c))) (* 0.01 fac)) (< (abs (- (car x) (cadr c))) (* 0.01 fac)))
+            (setq ls (if ls (* 0.5 (+ ls (/ (nth 3 x) fac))) (/ (nth 3 x) fac)))))
+        (if (and ls (> ee 0.0))
+          (setq out (cons (list i (nth 4 c) r ee ls (* nc (/ ls ee)) (car c) (cadr c) (car c) (cadr c) (/ ee ls)) out)
+                ee -1.0))
         (if (> ee 0.0)
           (setq lr  (/ (* hw ee) dl)
                 lt  (/ (* hw nc) dl)
@@ -10238,7 +10331,7 @@
                 f1  (+ a (* fac (/ lr 3.0)))
                 f2  (- b (* fac (/ lr 3.0)))
                 out (cons (list i (nth 4 c) r ee lr lt a b f1 f2 (/ dl hw)) out))
-          (setq out (cons (list i (nth 4 c) r 0.0 0.0 0.0 (car c) (cadr c) nil nil 0.0) out))))
+          (if (= ee 0.0) (setq out (cons (list i (nth 4 c) r 0.0 0.0 0.0 (car c) (cadr c) nil nil 0.0) out)))))
       (list (reverse out) nc fac))))
 
 ;; crossfall of both sides at distance d : (left right), + = edge higher than the CL
@@ -10421,6 +10514,274 @@
   (rp:finish))
 
 (defun c:RDSE () (c:ROADSUPER))
+
+;;============================================================================
+;;  v3.7  SPIRAL TRANSITION CURVES (clothoids)
+;;  RDSP / ROADSPIRAL : every bend becomes  straight - spiral - arc - spiral -
+;;  straight. The curvature grows evenly along each spiral (clothoid,
+;;  A^2 = R Ls), so a driver turns the wheel steadily and the superelevation
+;;  builds up along the spiral. The arc keeps its radius; the straights get
+;;  shorter (the road moves inward by the shift p = Ys - R (1 - cos ts)).
+;;  A polyline cannot hold a clothoid : each spiral is drawn as short chords
+;;  (well under 1 cm off the true curve) and remembered on the centre line :
+;;    ROADPRO_SPIRALS = (length vertices ((a b R Ls dir entry) ...))
+;;  a b = distances along the line (drawing units), entry T = straight -> arc.
+;;  When the line is edited the record no longer matches and is ignored.
+;;  Used by : plan labels / road sections (chords are not "straights"),
+;;  alignment checks, superelevation (runoff over the spiral), the report,
+;;  LandXML export (true <Spiral> elements) and import.
+;;============================================================================
+;; clothoid point at length l from its start, R / Ls of its end : (x y)
+(defun rp:clothoid (l r ls / th)
+  (setq th (/ (* l l) (* 2.0 r ls)))
+  (list (* l (+ 1.0 (- (/ (* th th) 10.0)) (/ (expt th 4) 216.0) (- (/ (expt th 6) 9360.0))))
+        (* l (+ (/ th 3.0) (- (/ (expt th 3) 42.0)) (/ (expt th 5) 1320.0) (- (/ (expt th 7) 75600.0))))))
+
+;; spiral records of o that still match its geometry, else nil
+(defun rp:sp-recs (o / sp len)
+  (if (= (type o) 'ENAME) (setq o (vlax-ename->vla-object o)))
+  (if (setq sp (vl-catch-all-apply 'vlax-ldata-get (list o "ROADPRO_SPIRALS")))
+    (if (and (listp sp) (car sp)
+             (setq len (vlax-curve-getDistAtParam o (vlax-curve-getEndParam o)))
+             (< (abs (- len (car sp))) (max 1e-6 (* 1e-9 len)))
+             (= (fix (+ 0.5 (vlax-curve-getEndParam o))) (cadr sp)))
+      (caddr sp))))
+
+;; inside a spiral of the current line (*rp:spr* = its records) ?
+(defun rp:in-spiral (d / r)
+  (foreach x *rp:spr* (if (and (> d (- (car x) 1e-6)) (< d (+ (cadr x) 1e-6))) (setq r T)))
+  r)
+
+;; spiral length (m) for radius r (m) and speed v : AASHTO - offset of at least
+;; 0.20 m, 2 s of travel, the superelevation runoff; at most a 1.0 m offset
+(defun rp:sp-auto (r v hw se / lmin lmax lr e)
+  (setq lmin (max 10.0 (sqrt (* 24.0 0.20 r)) (* 2.0 (/ v 3.6)))
+        lmax (sqrt (* 24.0 1.0 r)))
+  (if se
+    (progn
+      (setq e (rp:se-rate r (caddr se) (/ (car se) 100.0) (/ (cadr se) 100.0)))
+      (if (> e 0.0) (setq lmin (max lmin (/ (* hw e) (/ (rp:spd-tab *rp:relgr* (caddr se)) 100.0)))))))
+  (max 10.0 (min lmax lmin)))
+
+;; signed turn from direction u1 to u2
+(defun rp:turn (u1 u2) (atan (- (* (car u1) (cadr u2)) (* (cadr u1) (car u2))) (+ (* (car u1) (car u2)) (* (cadr u1) (cadr u2)))))
+
+;; tangent length of a spiral - arc - spiral bend
+(defun rp:sp-ts (r ls d / th q p k)
+  (setq th (/ ls (* 2.0 r)) q (rp:clothoid ls r ls)
+        p  (- (cadr q) (* r (- 1.0 (cos th))))
+        k  (- (car q) (* r (sin th))))
+  (+ (* (+ r p) (/ (sin (* 0.5 (abs d))) (cos (* 0.5 (abs d))))) k))
+
+;; add spirals to every bend of road e. lsf = function (R m) -> Ls (m)
+;; Returns the number of bends changed
+(defun rp:sp-insert (e lsf / obj data fac pd pts bul n i cs c a b p0 p3 u1 u2 d s th r tl pi0 ls ts ok k j
+                             out ob cur m l q sc cs2 ix recs)
+  (setq obj (vlax-ename->vla-object e)
+        data (rp:xget e)
+        fac (if (> (atof (rp:xv "FAC" data)) 0.0) (atof (rp:xv "FAC" data)) 1.0)
+        pd  (rp:pldata obj) pts (car pd) bul (cadr pd) n (length pts) i 1)
+  ;; 1. the bends : an arc between two straights, tangent to both
+  (while (< (+ i 2) n)
+    (if (and (> (abs (nth i bul)) 1e-9) (< (abs (nth (1- i) bul)) 1e-9) (< (abs (nth (1+ i) bul)) 1e-9))
+      (progn
+        (setq a (nth i pts) b (nth (1+ i) pts) p0 (nth (1- i) pts) p3 (nth (+ i 2) pts)
+              u1 (rp:unit2 p0 a) u2 (rp:unit2 b p3) d (rp:turn u1 u2)
+              s (if (> (nth i bul) 0.0) 1.0 -1.0)
+              th (* 4.0 (atan (abs (nth i bul))))
+              r (/ (distance a b) (* 2.0 (sin (* 0.5 th)))))
+        (if (and (< (abs (- th (abs d))) (/ pi 360.0)) (= (> d 0.0) (> s 0.0)))
+          (setq tl  (* r (/ (sin (* 0.5 (abs d))) (cos (* 0.5 (abs d)))))
+                pi0 (list (+ (car a) (* tl (car u1))) (+ (cadr a) (* tl (cadr u1))))
+                ls  (* fac (apply lsf (list (/ r fac))))
+                ls  (min ls (* 0.9 (abs d) r))
+                cs  (cons (list i r s d pi0 u1 u2 ls) cs))
+          (princ (strcat "\n  Bend at vertex " (itoa (1+ i)) " skipped : its arc is not tangent to the straights.")))))
+    (setq i (1+ i)))
+  (setq cs (reverse cs))
+  ;; 2. room on the straights : shorten the spirals where two bends would overlap
+  (setq k 0)
+  (while (< k (length cs))
+    (setq c (nth k cs) ok nil j 0)
+    (while (and (not ok) (< j 40))
+      (setq ts (rp:sp-ts (nth 1 c) (nth 7 c) (nth 3 c))
+            ok (and (<= ts (* 0.98 (if (and (> k 0) (= (+ (car (nth (1- k) cs)) 2) (car c)))
+                                         (- (distance (nth 4 (nth (1- k) cs)) (nth 4 c))
+                                            (rp:sp-ts (nth 1 (nth (1- k) cs)) (nth 7 (nth (1- k) cs)) (nth 3 (nth (1- k) cs))))
+                                         (distance (nth (1- (car c)) pts) (nth 4 c)))))
+                    (<= ts (* 0.98 (if (and (nth (1+ k) cs) (= (car (nth (1+ k) cs)) (+ (car c) 2)))
+                                         (* 0.5 (distance (nth 4 c) (nth 4 (nth (1+ k) cs))))
+                                         (distance (nth 4 c) (nth (+ (car c) 2) pts)))))))
+      (if (not ok) (setq c (append (rp:take c 7) (list (* 0.85 (nth 7 c)))) j (1+ j))))
+    (if (or (not ok) (< (nth 7 c) (* 2.0 fac)))
+      (progn
+        (princ (strcat "\n  Bend R " (rtos (/ (nth 1 c) fac) 2 1) " m : no room on the straights for a spiral - kept as an arc."))
+        (setq c (append (rp:take c 7) (list 0.0)))))
+    (setq cs (append (rp:take cs k) (list c) (cdr (member (nth k cs) cs))) k (1+ k)))
+  ;; 3. the new vertices
+  (setq i 0 ix 0 out nil)
+  (while (< i n)
+    (setq c nil)
+    (foreach x cs (if (and (= (car x) i) (> (nth 7 x) 0.0)) (setq c x)))
+    (if c
+      (progn
+        (setq r (nth 1 c) s (nth 2 c) d (nth 3 c) pi0 (nth 4 c) u1 (nth 5 c) u2 (nth 6 c) ls (nth 7 c)
+              ts (rp:sp-ts r ls d)
+              th (/ ls (* 2.0 r))
+              m  (max 8 (fix (+ 0.999 (/ ls (* 1.2 fac)))))
+              a  (list (- (car pi0) (* ts (car u1))) (- (cadr pi0) (* ts (cadr u1))))     ; TS
+              b  (list (+ (car pi0) (* ts (car u2))) (+ (cadr pi0) (* ts (cadr u2)))))    ; ST
+        ;; entry spiral TS -> SC
+        (setq k 0)
+        (repeat m
+          (setq q (rp:clothoid (* ls (/ (float k) m)) r ls)
+                out (cons (list (list (+ (car a) (* (car q) (car u1)) (* s (cadr q) (- (cadr u1))))
+                                      (+ (cadr a) (* (car q) (cadr u1)) (* s (cadr q) (car u1))))
+                                0.0)
+                          out)
+                k (1+ k)))
+        (setq q  (rp:clothoid ls r ls)
+              sc (list (+ (car a) (* (car q) (car u1)) (* s (cadr q) (- (cadr u1))))
+                       (+ (cadr a) (* (car q) (cadr u1)) (* s (cadr q) (car u1))))
+              out (cons (list sc (* s (/ (sin (* 0.25 (- (abs d) th th))) (cos (* 0.25 (- (abs d) th th)))))) out)
+              recs (cons (list ix (+ ix m) r ls s T) recs)
+              ix (+ ix m 1))
+        ;; exit spiral CS -> ST (measured back from ST)
+        (setq k m)
+        (repeat m
+          (setq q (rp:clothoid (* ls (/ (float k) m)) r ls)
+                out (cons (list (list (+ (car b) (- (* (car q) (car u2))) (* s (cadr q) (- (cadr u2))))
+                                      (+ (cadr b) (- (* (car q) (cadr u2))) (* s (cadr q) (car u2))))
+                                0.0)
+                          out)
+                k (1- k)))
+        (setq recs (cons (list ix (+ ix m) r ls s nil) recs)
+              ix (+ ix m 1)
+              out (cons (list b (nth (1+ i) bul)) out)    ; ST keeps the bulge of the old CT (0)
+              i (+ i 2)))
+      (setq out (cons (list (nth i pts) (nth i bul)) out) i (1+ i) ix (1+ ix))))
+  (setq out (reverse out))
+  (if (vl-some '(lambda (x) (> (nth 7 x) 0.0)) cs)
+    (progn
+      (rp:pl-set obj (mapcar 'car out) (mapcar 'cadr out))
+      ;; 4. remember them (vertex numbers -> distances)
+      (vlax-ldata-put obj "ROADPRO_SPIRALS"
+                      (list (vlax-curve-getDistAtParam obj (vlax-curve-getEndParam obj))
+                            (fix (+ 0.5 (vlax-curve-getEndParam obj)))
+                            (mapcar '(lambda (x) (list (vlax-curve-getDistAtParam obj (car x))
+                                                       (vlax-curve-getDistAtParam obj (cadr x))
+                                                       (nth 2 x) (nth 3 x) (nth 4 x) (nth 5 x)))
+                                    (reverse recs))))
+      (length (vl-remove-if '(lambda (x) (<= (nth 7 x) 0.0)) cs)))
+    0))
+
+;; take the spirals out again : every entry / exit pair becomes one arc
+;; between the straights. Returns the number of bends changed
+(defun rp:sp-remove (e / obj recs pd pts bul n out i a b ia ib u1 u2 pi0 d r tl k cnt)
+  (setq obj (vlax-ename->vla-object e) recs (rp:sp-recs obj) cnt 0)
+  (if recs
+    (progn
+      (setq pd (rp:pldata obj) pts (car pd) bul (cadr pd) n (length pts))
+      ;; vertex number of each spiral end
+      (setq recs (mapcar '(lambda (x) (append x (list (fix (+ 0.5 (vlax-curve-getParamAtDist obj (car x))))
+                                                      (fix (+ 0.5 (vlax-curve-getParamAtDist obj (cadr x)))))))
+                         recs))
+      (setq k (length recs))
+      (while (> k 1)
+        (setq a (nth (- k 2) recs) b (nth (1- k) recs))
+        (if (and (nth 5 a) (not (nth 5 b)) (> (nth 6 a) 0) (< (nth 7 b) (1- n)))
+          (progn
+            (setq ia (nth 6 a) ib (nth 7 b)
+                  u1 (rp:unit2 (nth (1- ia) pts) (nth ia pts))
+                  u2 (rp:unit2 (nth ib pts) (nth (1+ ib) pts))
+                  pi0 (inters (nth (1- ia) pts) (nth ia pts) (nth ib pts) (nth (1+ ib) pts) nil))
+            (if pi0
+              (setq d   (rp:turn u1 u2) r (nth 2 a)
+                    tl  (* r (/ (sin (* 0.5 (abs d))) (cos (* 0.5 (abs d)))))
+                    pts (append (rp:take pts ia)
+                                (list (list (- (car pi0) (* tl (car u1))) (- (cadr pi0) (* tl (cadr u1))))
+                                      (list (+ (car pi0) (* tl (car u2))) (+ (cadr pi0) (* tl (cadr u2)))))
+                                (rp:nthcdr (1+ ib) pts))
+                    bul (append (rp:take bul ia)
+                                (list (* (if (> d 0.0) 1.0 -1.0) (/ (sin (* 0.25 (abs d))) (cos (* 0.25 (abs d))))) 0.0)
+                                (rp:nthcdr (1+ ib) bul))
+                    cnt (1+ cnt)))
+            (setq k (- k 2)))
+          (setq k (1- k))))
+      (if (> cnt 0) (rp:pl-set obj pts bul))
+      (vlax-ldata-delete obj "ROADPRO_SPIRALS")))
+  cnt)
+
+(defun rp:p3l (p) (list (car p) (cadr p) 0.0))
+
+(defun rp:nthcdr (k lst) (repeat k (setq lst (cdr lst))) lst)
+
+;; report rows (csv = T : Excel rows)
+(defun rp:sp-rows (e csv / recs data fac st out i)
+  (if (setq recs (rp:sp-recs e))
+    (progn
+      (setq data (rp:xget e)
+            fac  (if (> (atof (rp:xv "FAC" data)) 0.0) (atof (rp:xv "FAC" data)) 1.0)
+            st   (atof (rp:xv "CHST" data)) i 0)
+      (foreach x recs
+        (setq i (1+ i)
+              out (cons (if csv
+                          (list (itoa i) (if (nth 5 x) "Entry (TS-SC)" "Exit (CS-ST)") (if (> (nth 4 x) 0) "Left" "Right")
+                                (rp:chfmt (+ st (/ (car x) fac))) (rp:chfmt (+ st (/ (cadr x) fac)))
+                                (rtos (/ (nth 3 x) fac) 2 3) (rtos (/ (nth 2 x) fac) 2 3)
+                                (rtos (/ (sqrt (* (nth 2 x) (nth 3 x))) fac) 2 3))
+                          (list (strcat "Spiral " (itoa i) (if (nth 5 x) " in" " out"))
+                                (strcat (rp:chfmt (+ st (/ (car x) fac))) " - " (rp:chfmt (+ st (/ (cadr x) fac)))
+                                        ", Ls " (rtos (/ (nth 3 x) fac) 2 1) " m, R " (rtos (/ (nth 2 x) fac) 2 1)
+                                        " m, A " (rtos (/ (sqrt (* (nth 2 x) (nth 3 x))) fac) 2 1))))
+                        out)))
+      (if csv (reverse out) (cons (list "#" "SPIRAL TRANSITIONS") (reverse out))))))
+
+(defun rp:sp-print (e / r)
+  (if (setq r (rp:sp-rows e nil))
+    (foreach x (cdr r) (princ (strcat "\n  " (rp:pad (car x) 14) (cadr x))))
+    (princ (if (vlax-ldata-get (vlax-ename->vla-object e) "ROADPRO_SPIRALS")
+             "\n  The centre line was edited after the spirals were added : run RDSP Auto again."
+             "\n  No spirals on this road."))))
+
+(defun c:ROADSPIRAL (/ sel e obj data fac hw spd se k v n)
+  (rp:start) (rp:space) (rp:world) (rp:linetypes) (rp:layers)
+  (if (setq sel (rp:pick-road "\nSelect the road centre line (layer ROAD-CL): "))
+    (progn
+      (setq e (car sel) obj (vlax-ename->vla-object e) data (rp:xget e)
+            fac (if (> (atof (rp:xv "FAC" data)) 0.0) (atof (rp:xv "FAC" data)) 1.0)
+            hw  (* 0.5 (atof (rp:xv "W" data)))
+            se  (vlax-ldata-get obj "ROADPRO_SUPER")
+            spd (if se (caddr se) (rp:prof-speed data)))
+      (rp:sp-print e)
+      (initget "Auto Length Remove Table")
+      (setq k (getkword "\nSpiral transitions [Auto/Length/Remove/Table] <Auto>: "))
+      (if (null k) (setq k "Auto"))
+      (cond
+        ((= k "Table"))
+        ((= k "Remove")
+         (if (> (rp:sp-remove e) 0)
+           (progn (princ "\n  Spirals removed : the bends are plain arcs again.") (rp:rebuild e nil))
+           (princ "\n  Nothing removed.")))
+        (T
+         (if (= k "Length")
+           (progn (initget 6) (setq v (getreal "\nSpiral length for every bend (m) <40>: ")) (if (null v) (setq v 40.0)))
+           (setq v nil))
+         (rp:sp-remove e)
+         (setq *rp:sp-v* v *rp:sp-spd* spd *rp:sp-hw* hw *rp:sp-se* se
+               n (rp:sp-insert e 'rp:sp-len))
+         (if (> n 0)
+           (progn
+             (princ (strcat "\n  " (itoa n) " bend(s) now have spiral transitions" (if v "" (strcat " (lengths for " (itoa spd) " km/h)")) "."))
+             (rp:sp-print e)
+             (rp:rebuild e nil))
+           (princ "\n  No bend could take a spiral (each needs an arc between two straights)."))))))
+  (rp:finish))
+
+;; spiral length for a bend of radius r (m) : the typed length, or automatic
+(defun rp:sp-len (r) (if *rp:sp-v* *rp:sp-v* (rp:sp-auto r *rp:sp-spd* *rp:sp-hw* *rp:sp-se*)))
+
+(defun c:RDSP () (c:ROADSPIRAL))
 
 (defun c:ROADPRORESET ()
   (initget "Yes No")
