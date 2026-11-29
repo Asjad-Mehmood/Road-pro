@@ -1,6 +1,6 @@
 ;;;============================================================================
 ;;;  RoadPro.lsp  -  Professional Road Builder for AutoCAD
-;;;  Version : 3.7                                   Date : 29-Nov-2026
+;;;  Version : 3.7.1                                 Date : 29-Nov-2026
 ;;;  Developed by https://www.surveyxdigital.com/
 ;;;  Chainage inputs accept plain metres (100) or chainage format (0+100).
 ;;;  RDW / RDT with Both sides : left and right can use different chainages
@@ -201,7 +201,9 @@
 ;;;============================================================================
 (vl-load-com)
 
-(setq *rp:ver* "3.7")
+; another RoadPro already loaded in this drawing (an old copy still in the Startup Suite)
+(setq *rp:other-ver* (if (and *rp:ver* (/= *rp:ver* "3.7.1")) *rp:ver*))
+(setq *rp:ver* "3.7.1")
 
 (setq *rp:defaults*
   '(("rname"  . "ROAD-01") ("width"  . "7.30")  ("radius" . "10.0")  ("rref"   . "0")
@@ -1512,6 +1514,24 @@
 
 ;; Lane direction arrow marking (5 m long), pointing in direction ang
 ;; Straight arrow S3 (HDS Fig 19.2.1.5) : 5.0 m long up to 60 km/h, 7.5 m above
+;; v3.7.1 : remove lane arrows (outline and fill, about one arrow long) within r of point c
+(defun rp:arrows-clear (c r fac / ss i o mn mx bb m d)
+  (if (setq ss (ssget "_X" '((8 . "ROAD-MARKING,ROAD-MARKING-FILL"))))
+    (progn
+      (setq i 0)
+      (repeat (sslength ss)
+        (setq o (vlax-ename->vla-object (ssname ss i)) i (1+ i)
+              bb (vl-catch-all-apply 'vla-GetBoundingBox (list o 'mn 'mx)))
+        (if (not (vl-catch-all-error-p bb))
+          (progn
+            (setq mn (vlax-safearray->list mn) mx (vlax-safearray->list mx)
+                  m  (list (* 0.5 (+ (car mn) (car mx))) (* 0.5 (+ (cadr mn) (cadr mx))))
+                  d  (distance (list (car mn) (cadr mn)) (list (car mx) (cadr mx))))
+            ;; an arrow is about 5 m long (scaled), much shorter than an edge line and
+            ;; longer than a lane-line dash
+            (if (and (< (distance m (list (car c) (cadr c))) r) (> d (* 3.5 fac)) (< d (* 6.5 fac)))
+              (vl-catch-all-apply 'vla-Delete (list o)))))))))
+
 (defun rp:arrow (c ang k elev / l h)
   (setq l (* 0.5 (if (and *rp:arrl* (> *rp:arrl* 0.0)) *rp:arrl* 5.0))
         h (- l 2.05))
@@ -3369,6 +3389,49 @@
                     (if (/= lay "ROAD-BARRIER-OUTLINE")
                       (setq dmin (if dmin (min dmin d) d) dmax (if dmax (max dmax d) d)))
                     (vla-Delete o))))))))))
+  ;; v3.7.1 : nothing found among the road's own objects : the units on its own barricade
+  ;; line (within half a unit of it), never those of a road further out
+  (if (and own (null dmin) (not *rp:wbar-again*))
+    (progn
+      (setq *rp:wbar-again* T
+            bb (vl-catch-all-apply 'rp:wbar-line (list cl sg hw sA sB blen fac)))
+      (setq *rp:wbar-again* nil)
+      (if (and (not (vl-catch-all-error-p bb)) bb) (setq nr (car bb) nw (cadr bb) dmin (caddr bb) dmax (cadddr bb)))))
+  (list nr nw dmin dmax))
+
+;; v3.7.1 : barricade units of one side found by where they are : centre between the road edge
+;; and the edge + barricade gap + width + 1 m
+(defun rp:wbar-line (cl sg hw sA sB blen fac / ss i e o mn mx c p d f lat nr nw dmin dmax lay data hi bb)
+  (setq nr 0 nw 0
+        data (rp:xget (vlax-vla-object->ename cl))
+        hi  (+ hw (* fac (+ (atof (rp:xv "BGAP" data)) (atof (rp:xv "BWID" data)) 1.0)))
+        ss (ssget "_X" '((8 . "ROAD-BARRIER-RED,ROAD-BARRIER-WHITE,ROAD-BARRIER-OUTLINE,ROAD-CONE,ROAD-CONE-BAND,ROAD-KERB"))))
+  (if ss
+    (progn
+      (setq i 0)
+      (repeat (sslength ss)
+        (setq e (ssname ss i) o (vlax-ename->vla-object e) i (1+ i))
+        (setq bb (vl-catch-all-apply 'vla-GetBoundingBox (list o 'mn 'mx)))
+        (if (not (vl-catch-all-error-p bb))
+          (progn
+            (setq mn (vlax-safearray->list mn) mx (vlax-safearray->list mx)
+                  c  (list (* 0.5 (+ (car mn) (car mx))) (* 0.5 (+ (cadr mn) (cadr mx))))
+                  p  (vlax-curve-getClosestPointTo cl (list (car c) (cadr c) (caddr mn)))
+                  d  (vlax-curve-getDistAtPoint cl p))
+            (if d
+              (progn
+                (setq f   (rp:frame cl d)
+                      lat (+ (* (- (car c) (car (car f))) (car (cadr f)))
+                             (* (- (cadr c) (cadr (car f))) (cadr (cadr f)))))
+                (if (and (> (* sg lat) hw) (< (* sg lat) hi)
+                         (>= d (- sA (* 0.5 blen))) (<= d (+ sB (* 0.5 blen))))
+                  (progn
+                    (setq lay (vla-get-Layer o))
+                    (cond ((= lay "ROAD-BARRIER-RED") (setq nr (1+ nr)))
+                          ((= lay "ROAD-BARRIER-WHITE") (setq nw (1+ nw))))
+                    (if (/= lay "ROAD-BARRIER-OUTLINE")
+                      (setq dmin (if dmin (min dmin d) d) dmax (if dmax (max dmax d) d)))
+                    (vla-Delete o))))))))))
   (list nr nw dmin dmax))
 
 ;; Barricade units along the widened edge between stations d0 and d1
@@ -3438,14 +3501,13 @@
   (setq edge (rp:mkpl (mapcar '(lambda (p) (list p 0.0)) wp) "ROAD-EDGE" elev nil))
   ;; widening surface
   (setq bnd (rp:poly (append wp (reverse (cdr (reverse (cdr (reverse ep)))))) "ROAD-SURFACE" elev)
-        h   (rp:newhatch "SOLID" nil elev))
+        h   (rp:surf-new cl elev))   ; v3.7.1 : same pattern as the road surface
   (vla-put-Layer h "ROAD-SURFACE")
   (vla-AppendOuterLoop h (rp:objarr (list bnd)))
-  (vla-Evaluate h)
-  (vl-catch-all-apply 'vla-put-EntityTransparency (list h "50"))
-  (rp:surf-color h)
+  (rp:surf-match h cl)
   (setq area (vla-get-Area h))
   (vla-Delete bnd)
+  (vl-catch-all-apply 'rp:toback (list (list h)))
   ;; barricades moved to the new edge
   (setq add (list 0 0) rmv (list 0 0 nil nil))
   (if barq
@@ -3632,11 +3694,19 @@
      (foreach sg sides
        (setq pr  (rp:wside-par sg fac st0)
              rf  (rp:wrf (if rf0 (nth 5 pr) 0.0) (nth 0 pr) (nth 1 pr) (nth 2 pr) (nth 3 pr) (nth 4 pr) fac sg)
-             res (rp:widen-side obj id sg hw (nth 0 pr) (nth 3 pr) (nth 1 pr) (nth 2 pr) (nth 4 pr)
-                                curve rf fac th elev st0 iv
-                                (and (rp:on "wbar")
-                                     (rp:edge-on data sg))
-                                bgap bwid blen two))
+             ;; v3.7.1 : each side on its own - an error on one side used to stop the command
+             ;; half way (one side only, barricades not moved, the new lane drawn over everything)
+             res (vl-catch-all-apply 'rp:widen-side
+                   (list obj id sg hw (nth 0 pr) (nth 3 pr) (nth 1 pr) (nth 2 pr) (nth 4 pr)
+                         curve rf fac th elev st0 iv
+                         (and (rp:on "wbar") (rp:edge-on data sg))
+                         bgap bwid blen two)))
+       (if (vl-catch-all-error-p res)
+         (progn
+           (princ (strcat "\n** The " (if (> sg 0) "LEFT" "RIGHT") " side widening could not be finished: "
+                          (vl-catch-all-error-message res) ". Type U to undo, and send this message to support."))
+           (setq res nil))
+       (progn
        (setq wgaps (append wgaps
                            (list (list "E" sg (nth 3 pr) (nth 4 pr))
                                  (list "W" sg (rp:wprofile (nth 3 pr) (nth 1 pr) (nth 2 pr) (nth 4 pr) (nth 0 pr) curve rf fac))
@@ -3645,7 +3715,7 @@
              surf (cons (caddr res) surf))
        (if (> sg 0)
          (setq bl (list (+ (car bl) (car (cadr res))) (+ (cadr bl) (cadr (cadr res)))))
-         (setq br (list (+ (car br) (car (cadr res))) (+ (cadr br) (cadr (cadr res)))))))
+         (setq br (list (+ (car br) (car (cadr res))) (+ (cadr br) (cadr (cadr res)))))))))
      ;; draw order, stored data
      (if *rp:hatches* (rp:toback *rp:hatches*))
      (if surf (rp:toback surf))
@@ -3938,11 +4008,10 @@
         (if (> (car g) 0)
           (progn
             (setq bnd (rp:poly (append newp oldp) "ROAD-SURFACE" elev)
-                  h   (rp:newhatch "SOLID" nil elev))
+                  h   (rp:surf-new cl elev))   ; v3.7.1 : same pattern as the road surface
             (vla-put-Layer h "ROAD-SURFACE")
             (vla-AppendOuterLoop h (rp:objarr (list bnd)))
-            (vla-Evaluate h)
-            (vl-catch-all-apply 'vla-put-EntityTransparency (list h "50"))
+            (rp:surf-match h cl)
             (setq addA (+ addA (vla-get-Area h)))
             (vla-Delete bnd))
           (setq cutA (+ cutA (rp:wipe (append newp oldp) elev)))))))
@@ -4440,10 +4509,12 @@
 
 ;; Radius mark at the middle of a kerb-return arc
 (defun rp:jrmark (arc ip rr fac th elev / mid u pt pm tx)
+  ;; v3.7.1 : on the outside of the kerb (away from the road), past the barricades, so the
+  ;; label never sits on the give-way triangles, arrows or lines of the lane
   (setq mid (nth (/ (length arc) 2) arc)
-        u   (rp:unitv (list (- (car mid) (car ip)) (- (cadr mid) (cadr ip))))
-        pm  (rp:pt+ mid u (* 1.2 fac))
-        pt  (rp:pt+ mid u (+ (* 1.2 fac) (* 1.4 th))))
+        u   (rp:unitv (list (- (car ip) (car mid)) (- (cadr ip) (cadr mid))))
+        pm  (rp:pt+ mid u (* 2.5 fac))
+        pt  (rp:pt+ mid u (+ (* 2.5 fac) (* 1.4 th))))
   (rp:mkwpl (list (list pm 0.0 0.0) (list (rp:towards mid pm (* 0.5 th)) (* 0.25 th) 0.0) (list mid 0.0 0.0))
             "ROAD-JUNCTION" elev)
   (setq tx (rp:text (strcat "R=" (rtos (/ rr fac) 2 2)) pt (* 0.8 th) "ROAD-JUNCTION" elev)))
@@ -7041,6 +7112,11 @@
         (cons id (rp:common (caddr s) (caddr e)))))
 
 ;; Sutherland-Hodgman : part of polygon poly ((x y flags) ...) where (P - p0).nv >= 0
+;; v3.7.1 : point p0 moved back by d against direction nv (the kept side grows by d)
+(defun rp:jc-back (p0 nv d / l)
+  (setq l (distance '(0.0 0.0) (list (car nv) (cadr nv))))
+  (if (< l 1e-12) p0 (list (- (car p0) (* d (/ (car nv) l))) (- (cadr p0) (* d (/ (cadr nv) l))))))
+
 (defun rp:clip-half (poly p0 nv id / out n i s e ds de)
   (setq n (length poly) i 0)
   (if (> n 2)
@@ -7262,8 +7338,10 @@
               j1 (fix (+ 0.5 (* (/ (float k) nc) (1- (length s2)))))
               j2 (fix (+ 0.5 (* (/ (float (1+ k)) nc) (1- (length s2)))))
               poly (append (rp:flag (rp:sublist s1 i1 i2)) (reverse (rp:flag (rp:sublist s2 j1 j2))))
-              poly (rp:clip-half poly (car f) (rp:v* (cadr f) (nth 3 rec)) 1)
-              poly (rp:clip-half poly (car g) (rp:v* (cadr g) (nth 12 rec)) 2)
+              ;; v3.7.1 : the piece runs 3 m on under the end of each road's strip (same
+              ;; hatch), so the seam is closed - no step or black wedge where they meet
+              poly (rp:clip-half poly (rp:jc-back (car f) (rp:v* (cadr f) (nth 3 rec)) (* 3.0 fac)) (rp:v* (cadr f) (nth 3 rec)) 1)
+              poly (rp:clip-half poly (rp:jc-back (car g) (rp:v* (cadr g) (nth 12 rec)) (* 3.0 fac)) (rp:v* (cadr g) (nth 12 rec)) 2)
               ar   (if (> (length poly) 2) (rp:parea poly) 0.0)
               k    (1+ k))
         (if (> ar (* 0.01 fac fac))
@@ -7888,7 +7966,7 @@
                      lanes spir trav ped mark sgn spd idx std Rci O legs lg n i cr cn corners paths gaps bgl ss sa sb
                      sg st bo bd bgb bwb hwl u nv x0 xe w0 wn xc avail p wd k pts bnd c1 c2 h surfs isl jty add
                      path sd mt rbid lext kp li lj drw ch rows nsg a0 dm jrem key v x mk0 We fE fX yi yi2 yc xt
-                     jh s0 bad legs2 chords te q1 q2)
+                     jh s0 bad legs2 chords te q1 q2 ys)
   (setq mdata (rp:xget me)
         fac   (atof (rp:xv "FAC" mdata)))
   (if (<= fac 0.0) (setq fac 1.0))
@@ -8126,12 +8204,18 @@
              (progn
                (setq yi  (if (> (- xe x0) (* 2.0 fac)) (rp:rb-yisl x0 fE hwl We x0 xe w0 wn fac) 0.0)
                      yi2 (if (> (- xe x0) (* 2.0 fac)) (rp:rb-yisl (min xt xe) fE hwl We x0 xe w0 wn fac) 0.0)
-                     yc  (rp:rb-ycurb xt fE hwl))
+                     ;; v3.7.1 : the kerb where it is narrowest along the triangle (base to apex),
+                     ;; less 0.5 m and half a triangle - they used to stand on the kerb / barricades
+                     yc  (- (min (rp:rb-ycurb xt fE hwl) (rp:rb-ycurb (+ R (* 1.5 fac)) fE hwl)
+                                 (rp:rb-ycurb (+ R (* 5.25 fac)) fE hwl))
+                            (* 0.5 fac) (* 0.625 fac))
+                     yi2 (+ yi2 (* 0.3 fac) (* 0.625 fac)))
                (rp:rb-yield O u R (cadr fE) yi elev fac)
-               (foreach y (if (= lanes 2)
-                            (list (+ yi2 (* 0.25 (- yc yi2))) (+ yi2 (* 0.75 (- yc yi2))))
-                            (list (* 0.5 (+ yi2 yc))))
-                 (rp:rb-tri O u (+ R (* 1.5 fac)) y elev fac))))
+               (if (> yc yi2)
+                 (foreach y (if (and (= lanes 2) (>= (- yc yi2) (* 3.0 fac)))
+                              (list (+ yi2 (* 0.25 (- yc yi2))) (+ yi2 (* 0.75 (- yc yi2))))
+                              (list (* 0.5 (+ yi2 yc))))
+                   (rp:rb-tri O u (+ R (* 1.5 fac)) y elev fac)))))
            (setq i (1+ i)))
          (if (= lanes 2)
            (if spir
@@ -8150,10 +8234,13 @@
            (if (and cr (< xt (- (nth 8 lg) (* 4.0 fac))))
              (progn
                (setq fE (car cr) yc (rp:rb-ycurb xt fE hwl) yi (* 0.15 fac))
-               (foreach y (if (= lanes 2)
-                            (list (+ yi (* 0.25 (- yc yi))) (+ yi (* 0.75 (- yc yi))))
-                            (list (* 0.5 (+ yi yc))))
-                 (rp:arrow (rp:rb-lp O u nv xt y) (angle '(0.0 0.0) (rp:v* u -1.0)) fac elev))))
+               ;; v3.7.1 : two arrows only where two lanes fit (6 m), and the road's own lane
+               ;; arrows near them are removed - they used to stack up in one lane
+               (setq ys (if (and (= lanes 2) (>= (- yc yi) (* 6.0 fac)))
+                          (list (+ yi (* 0.25 (- yc yi))) (+ yi (* 0.75 (- yc yi))))
+                          (list (* 0.5 (+ yi yc)))))
+               (foreach y ys (rp:arrows-clear (rp:rb-lp O u nv xt y) (* 6.0 fac) fac))
+               (foreach y ys (rp:arrow (rp:rb-lp O u nv xt y) (angle '(0.0 0.0) (rp:v* u -1.0)) fac elev))))
            (setq i (1+ i)))))
      ;; 10. signs : GIVE WAY and ROUNDABOUT AHEAD on every approach (right side)
      (if sgn
@@ -8479,6 +8566,36 @@
   (if (member (cdr (assoc "ptype" s)) '("1" "2")) T nil))
 
 ;; light concrete colour on a surface hatch of a concrete road
+;; v3.7.1 : the road's own surface hatch (ROADPRO_SURF), or nil when it has none
+(defun rp:surf-src (obj / hd e)
+  (if (and (setq hd (car (vlax-ldata-get obj "ROADPRO_SURF")))
+           (setq e (handent hd)) (entget e))
+    (vlax-ename->vla-object e)))
+
+;; v3.7.1 : new surface hatch for an added piece (widening, taper) with the same
+;; pattern as the road's surface. SOLID when the road has no surface hatch
+(defun rp:surf-new (obj elev / src pat)
+  (setq src (rp:surf-src obj)
+        pat (if src (vl-catch-all-apply 'vla-get-PatternName (list src))))
+  (rp:newhatch (if (and pat (not (vl-catch-all-error-p pat)) (/= pat "")) pat "SOLID") nil elev))
+
+;; v3.7.1 : scale, angle, colour and transparency from the road's surface hatch;
+;; without one, the old look (half transparent, concrete colour)
+(defun rp:surf-match (h obj / src)
+  (if (setq src (rp:surf-src obj))
+    (progn
+      (if (/= (vla-get-PatternName h) "SOLID")
+        (progn
+          (vl-catch-all-apply 'vla-put-PatternScale (list h (vla-get-PatternScale src)))
+          (vl-catch-all-apply 'vla-put-PatternAngle (list h (vla-get-PatternAngle src)))))
+      (vl-catch-all-apply 'vla-put-TrueColor (list h (vla-get-TrueColor src)))
+      (vla-Evaluate h)
+      (vl-catch-all-apply 'vla-put-EntityTransparency (list h (vla-get-EntityTransparency src))))
+    (progn
+      (vla-Evaluate h)
+      (vl-catch-all-apply 'vla-put-EntityTransparency (list h "50"))
+      (rp:surf-color h))))
+
 (defun rp:surf-color (h / c)
   (if (and h *rp:conc*)
     (progn
@@ -9398,10 +9515,28 @@
       (setq r (findfile (strcat d "\\Autodesk\\ApplicationPlugins\\RoadPro.bundle\\PackageContents.xml")))))
   r)
 
-;; remove an old RoadPro entry from the Startup Suite (the bundle loads it now)
-(defun rp:startup-clean (/ key n i v keep k found)
-  (setq key (rp:startup-key)
-        n   (atoi (if (setq v (vl-registry-read key "NumStartup")) v "0"))
+;; the Startup Suite of every AutoCAD-based product and profile for this user: Civil 3D and
+;; Map 3D have products and profiles of their own, and an old RoadPro.lsp in any of them would
+;; load next to the add-in bundle (and, loading last, hide the new version)
+(defun rp:startup-keys (/ root out)
+  (setq root "HKEY_CURRENT_USER\\Software\\Autodesk\\AutoCAD")
+  (foreach r (vl-registry-descendents root)
+    (foreach pr (vl-registry-descendents (strcat root "\\" r))
+      (foreach pf (vl-registry-descendents (strcat root "\\" r "\\" pr "\\Profiles"))
+        (setq out (cons (strcat root "\\" r "\\" pr "\\Profiles\\" pf "\\Dialogs\\Appload\\Startup") out)))))
+  (if (not (member (rp:startup-key) out)) (setq out (cons (rp:startup-key) out)))
+  out)
+
+;; remove old RoadPro entries from the Startup Suite of every product and profile (the bundle loads it now)
+(defun rp:startup-clean (/ found r)
+  (foreach key (rp:startup-keys)
+    (if (vl-catch-all-error-p (setq r (vl-catch-all-apply 'rp:startup-clean-key (list key)))) nil (if r (setq found T))))
+  (if found (princ "\n  RoadPro : old copies were taken out of the Startup Suite (every AutoCAD and Civil 3D profile) - the add-in bundle loads RoadPro now."))
+  found)
+
+;; one Startup Suite: T when it had a RoadPro.lsp entry (now removed)
+(defun rp:startup-clean-key (key / n i v keep k found)
+  (setq n   (atoi (if (setq v (vl-registry-read key "NumStartup")) v "0"))
         i   1)
   (while (<= i n)
     (setq v (vl-registry-read key (strcat (itoa i) "Startup")))
@@ -9413,8 +9548,7 @@
       (repeat n (vl-registry-delete key (strcat (itoa i) "Startup")) (setq i (1+ i)))
       (setq k 1)
       (foreach v keep (vl-registry-write key (strcat (itoa k) "Startup") v) (setq k (1+ k)))
-      (vl-registry-write key "NumStartup" (itoa (length keep)))
-      (princ "\n  RoadPro : the old Startup Suite entry was removed - the add-in bundle loads RoadPro now.")))
+      (vl-registry-write key "NumStartup" (itoa (length keep)))))
   found)
 
 ;; at load : install once per version. Done when the current command (APPLOAD)
@@ -11147,5 +11281,7 @@
 (princ (strcat "\nRoad Pro v" *rp:ver* " loaded  (AutoCAD / Civil 3D).  RDP = build road   |   RDJ = junction / roundabout   |   RDRB = roundabout   |   RDPV = pavement (asphalt / concrete)   |   RDC = corridor   |   RDR = report   |   RDX = cross sections   |   RDLIVE = live update "
                (if (rp:live-on) "ON" "OFF") "   |   RDHELP = all commands"))
 (princ "\nDeveloped by https://www.surveyxdigital.com/")
+(if *rp:other-ver*
+  (princ (strcat "\n** Two RoadPro copies are loading: v" *rp:other-ver* " and v" *rp:ver* ". The old one is taken out of the Startup Suite now: close AutoCAD and open it again. **")))
 (vl-catch-all-apply 'rp:update-notice nil)
 (princ)

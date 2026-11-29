@@ -1,5 +1,5 @@
-ROADPRO 3.7.0  -  Road Builder for AutoCAD / Civil 3D           29-Nov-2026
-RoadPro Setup and RoadPro Hub 3.7.0  |  AutoCAD plugin v3.7
+ROADPRO 3.7.1  -  Road Builder for AutoCAD / Civil 3D           29-Nov-2026
+RoadPro Setup and RoadPro Hub 3.7.1  |  AutoCAD plugin v3.7.1
 Developed by SurveyX Digital - https://www.surveyxdigital.com/
 =============================================================================
 
@@ -10,8 +10,53 @@ INSTALL
   Then start AutoCAD or Civil 3D and type RDP to build a road, RDHELP for
   all commands.
 
-  Version numbers: RoadPro 3.7.0 is the release (setup + RoadPro Hub).
-  The AutoCAD plugin inside keeps its own number: v3.7.
+  Version numbers: RoadPro 3.7.1 is the release (setup + RoadPro Hub).
+  The AutoCAD plugin inside keeps its own number: v3.7.1.
+
+WHAT IS NEW IN 3.7.1  -  AutoCAD plugin v3.7.1
+
+  FIX: "I updated RoadPro but AutoCAD still has the old one"
+  - An old RoadPro.lsp in the APPLOAD Startup Suite (from loading RoadPro
+    3.5 or older by hand) was only taken out of the AutoCAD profile in use.
+    Civil 3D and Map 3D have profiles of their own, so there the old copy
+    went on loading next to the new one - and, loading last, hid it.
+    RoadPro now takes old copies out of the Startup Suite of EVERY AutoCAD,
+    Civil 3D and Map 3D profile as soon as it loads.
+  - If two different RoadPro versions load in the same drawing, the command
+    line says so: close AutoCAD and open it again.
+  - Remember: AutoCAD loads RoadPro when it starts. After an update, close
+    AutoCAD (and Civil 3D) and open it again. The Survey Toolkit now asks you
+    to close AutoCAD before it updates RoadPro.
+
+  FIX: lane widening (RDW)
+  - With "Both sides", an error on the first side stopped the command half
+    way: only one side was drawn, its barricades stayed on the old edge, the
+    new lane was drawn over the strips and barricades, and the sidewalk /
+    utility strips were not moved out. Each side is now drawn on its own: if
+    one fails, the other is still drawn, the road is finished (strips moved
+    out, the new lane behind everything) and the command line says what went
+    wrong on which side.
+  - The new lane goes behind the barricades, strips and markings at once.
+  - The new lane (and a road taper, RDT) is hatched like the road itself:
+    same pattern, scale, angle, colour and transparency as the road's
+    surface hatch. It was always plain grey SOLID before, so on a road with
+    a pattern the widening looked unhatched.
+  - Barricades: when none of the road's own units are found on the widened
+    side (a road edited in an older version), the units on its own barricade
+    line are moved - never those of a road further out.
+
+  FIX: roundabout markings (RDRB / RDJ roundabout)
+  - Entry lane arrows: two only where two lanes fit, and the road's own lane
+    arrows at that place are removed - they used to stack up in one lane.
+  - Give-way triangles stand inside the lane, 0.5 m clear of the kerb along
+    their whole length - they used to sit on the kerb and the barricades of
+    the entry corner.
+  - Corner radius labels (R=..) go outside the kerb, past the barricades,
+    instead of on the lane under the triangles and arrows (junctions too).
+  - Corner hatches close cleanly: at every junction and roundabout corner the
+    sidewalk / walkway / drain / utility piece now runs 3 m on under the
+    end of each road's own strip (the same hatch), so there is no step,
+    gap or black wedge where the corner piece meets the strip.
 
 WHAT IS NEW IN 3.7.0  -  AutoCAD plugin v3.7
 
