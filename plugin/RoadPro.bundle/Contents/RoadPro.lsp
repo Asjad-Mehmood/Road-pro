@@ -1,6 +1,6 @@
 ;;;============================================================================
 ;;;  RoadPro.lsp  -  Professional Road Builder for AutoCAD
-;;;  Version : 3.7                                   Date : 29-Nov-2026
+;;;  Version : 3.7.1                                 Date : 29-Nov-2026
 ;;;  Developed by https://www.surveyxdigital.com/
 ;;;  Chainage inputs accept plain metres (100) or chainage format (0+100).
 ;;;  RDW / RDT with Both sides : left and right can use different chainages
@@ -201,7 +201,9 @@
 ;;;============================================================================
 (vl-load-com)
 
-(setq *rp:ver* "3.7")
+; another RoadPro already loaded in this drawing (an old copy still in the Startup Suite)
+(setq *rp:other-ver* (if (and *rp:ver* (/= *rp:ver* "3.7.1")) *rp:ver*))
+(setq *rp:ver* "3.7.1")
 
 (setq *rp:defaults*
   '(("rname"  . "ROAD-01") ("width"  . "7.30")  ("radius" . "10.0")  ("rref"   . "0")
@@ -9398,10 +9400,28 @@
       (setq r (findfile (strcat d "\\Autodesk\\ApplicationPlugins\\RoadPro.bundle\\PackageContents.xml")))))
   r)
 
-;; remove an old RoadPro entry from the Startup Suite (the bundle loads it now)
-(defun rp:startup-clean (/ key n i v keep k found)
-  (setq key (rp:startup-key)
-        n   (atoi (if (setq v (vl-registry-read key "NumStartup")) v "0"))
+;; the Startup Suite of every AutoCAD-based product and profile for this user: Civil 3D and
+;; Map 3D have products and profiles of their own, and an old RoadPro.lsp in any of them would
+;; load next to the add-in bundle (and, loading last, hide the new version)
+(defun rp:startup-keys (/ root out)
+  (setq root "HKEY_CURRENT_USER\\Software\\Autodesk\\AutoCAD")
+  (foreach r (vl-registry-descendents root)
+    (foreach pr (vl-registry-descendents (strcat root "\\" r))
+      (foreach pf (vl-registry-descendents (strcat root "\\" r "\\" pr "\\Profiles"))
+        (setq out (cons (strcat root "\\" r "\\" pr "\\Profiles\\" pf "\\Dialogs\\Appload\\Startup") out)))))
+  (if (not (member (rp:startup-key) out)) (setq out (cons (rp:startup-key) out)))
+  out)
+
+;; remove old RoadPro entries from the Startup Suite of every product and profile (the bundle loads it now)
+(defun rp:startup-clean (/ found r)
+  (foreach key (rp:startup-keys)
+    (if (vl-catch-all-error-p (setq r (vl-catch-all-apply 'rp:startup-clean-key (list key)))) nil (if r (setq found T))))
+  (if found (princ "\n  RoadPro : old copies were taken out of the Startup Suite (every AutoCAD and Civil 3D profile) - the add-in bundle loads RoadPro now."))
+  found)
+
+;; one Startup Suite: T when it had a RoadPro.lsp entry (now removed)
+(defun rp:startup-clean-key (key / n i v keep k found)
+  (setq n   (atoi (if (setq v (vl-registry-read key "NumStartup")) v "0"))
         i   1)
   (while (<= i n)
     (setq v (vl-registry-read key (strcat (itoa i) "Startup")))
@@ -9413,8 +9433,7 @@
       (repeat n (vl-registry-delete key (strcat (itoa i) "Startup")) (setq i (1+ i)))
       (setq k 1)
       (foreach v keep (vl-registry-write key (strcat (itoa k) "Startup") v) (setq k (1+ k)))
-      (vl-registry-write key "NumStartup" (itoa (length keep)))
-      (princ "\n  RoadPro : the old Startup Suite entry was removed - the add-in bundle loads RoadPro now.")))
+      (vl-registry-write key "NumStartup" (itoa (length keep)))))
   found)
 
 ;; at load : install once per version. Done when the current command (APPLOAD)
@@ -11147,5 +11166,7 @@
 (princ (strcat "\nRoad Pro v" *rp:ver* " loaded  (AutoCAD / Civil 3D).  RDP = build road   |   RDJ = junction / roundabout   |   RDRB = roundabout   |   RDPV = pavement (asphalt / concrete)   |   RDC = corridor   |   RDR = report   |   RDX = cross sections   |   RDLIVE = live update "
                (if (rp:live-on) "ON" "OFF") "   |   RDHELP = all commands"))
 (princ "\nDeveloped by https://www.surveyxdigital.com/")
+(if *rp:other-ver*
+  (princ (strcat "\n** Two RoadPro copies are loading: v" *rp:other-ver* " and v" *rp:ver* ". The old one is taken out of the Startup Suite now: close AutoCAD and open it again. **")))
 (vl-catch-all-apply 'rp:update-notice nil)
 (princ)

@@ -1,5 +1,5 @@
-ROADPRO 3.7.0  -  Road Builder for AutoCAD / Civil 3D           29-Nov-2026
-RoadPro Setup and RoadPro Hub 3.7.0  |  AutoCAD plugin v3.7
+ROADPRO 3.7.1  -  Road Builder for AutoCAD / Civil 3D           29-Nov-2026
+RoadPro Setup and RoadPro Hub 3.7.1  |  AutoCAD plugin v3.7.1
 Developed by SurveyX Digital - https://www.surveyxdigital.com/
 =============================================================================
 
@@ -10,8 +10,23 @@ INSTALL
   Then start AutoCAD or Civil 3D and type RDP to build a road, RDHELP for
   all commands.
 
-  Version numbers: RoadPro 3.7.0 is the release (setup + RoadPro Hub).
-  The AutoCAD plugin inside keeps its own number: v3.7.
+  Version numbers: RoadPro 3.7.1 is the release (setup + RoadPro Hub).
+  The AutoCAD plugin inside keeps its own number: v3.7.1.
+
+WHAT IS NEW IN 3.7.1  -  AutoCAD plugin v3.7.1
+
+  FIX: "I updated RoadPro but AutoCAD still has the old one"
+  - An old RoadPro.lsp in the APPLOAD Startup Suite (from loading RoadPro
+    3.5 or older by hand) was only taken out of the AutoCAD profile in use.
+    Civil 3D and Map 3D have profiles of their own, so there the old copy
+    went on loading next to the new one - and, loading last, hid it.
+    RoadPro now takes old copies out of the Startup Suite of EVERY AutoCAD,
+    Civil 3D and Map 3D profile as soon as it loads.
+  - If two different RoadPro versions load in the same drawing, the command
+    line says so: close AutoCAD and open it again.
+  - Remember: AutoCAD loads RoadPro when it starts. After an update, close
+    AutoCAD (and Civil 3D) and open it again. The Survey Toolkit now asks you
+    to close AutoCAD before it updates RoadPro.
 
 WHAT IS NEW IN 3.7.0  -  AutoCAD plugin v3.7
 
