@@ -49,6 +49,10 @@ WHAT IS NEW IN 3.7.1  -  AutoCAD plugin v3.7.1
     the entry corner.
   - Corner radius labels (R=..) go outside the kerb, past the barricades,
     instead of on the lane under the triangles and arrows (junctions too).
+  - Corner hatches close cleanly: at every junction and roundabout corner the
+    sidewalk / walkway / drain / utility piece now runs 1.5 m on under the
+    end of each road's own strip (the same hatch), so there is no step,
+    gap or black wedge where the corner piece meets the strip.
 
 WHAT IS NEW IN 3.7.0  -  AutoCAD plugin v3.7
 
