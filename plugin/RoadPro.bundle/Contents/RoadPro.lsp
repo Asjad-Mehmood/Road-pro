@@ -102,6 +102,11 @@
 ;;;         line that is already a road centre line is refused; a rebuild
 ;;;         that draws nothing says so; LandXML export time fixed; numbers
 ;;;         look the same whatever DIMZIN is; uninstall cleans the paths.
+;;;  v3.7 : CIVIL 3D LINK (RDC3D) - alignment + design / ground profiles in;
+;;;         ground from a Civil 3D surface; LandXML out with alignment,
+;;;         spirals, profile and the finished road surface (TIN); 3D lines
+;;;         of CL and edges for feature lines. Exploded alignment spirals
+;;;         (splines) are joined too.
 ;;;  v3.7 : SPIRALS (RDSP) - clothoid transitions on every bend (length by
 ;;;         speed and radius, AASHTO, or typed), the road is rebuilt on
 ;;;         them; superelevation runs over the spiral; report table;
@@ -6101,7 +6106,7 @@
 ;;  *rp:c3dsta* = start station when it can be read.  NOT verified in
 ;;  Civil 3D in the development environment - see the user guide.
 ;;----------------------------------------------------------------------------
-(defun rp:c3d-align (e / o cp mark new ss pl sta sta2 x pts ee nn r)
+(defun rp:c3d-align (e / o cp mark new ss pl sta sta2 x pts ee nn r x2)
   (setq o (vlax-ename->vla-object e) *rp:c3dsta* nil)
   (setq sta (vl-catch-all-apply 'vlax-get-property (list o 'StartingStation)))
   (if (and (not (vl-catch-all-error-p sta)) (numberp sta)) (setq *rp:c3dsta* sta))
@@ -6114,9 +6119,14 @@
       (setq new (rp:since mark) ss (ssadd))
       (foreach x new
         (if (entget x)
-          (if (wcmatch (cdr (assoc 0 (entget x))) "LINE,ARC,LWPOLYLINE")
-            (ssadd x ss)
-            (entdel x))))
+          (cond
+            ((wcmatch (cdr (assoc 0 (entget x))) "LINE,ARC,LWPOLYLINE") (ssadd x ss))
+            ;; v3.7 : an exploded spiral is a spline (it was dropped : the join then failed)
+            ((wcmatch (cdr (assoc 0 (entget x))) "SPLINE,POLYLINE")
+             (setq x2 (rp:curve-to-pl x))
+             (entdel x)
+             (if x2 (ssadd x2 ss)))
+            (T (entdel x)))))
       (cond
         ((= (sslength ss) 0))
         ((and (= (sslength ss) 1) (= (cdr (assoc 0 (entget (ssname ss 0)))) "LWPOLYLINE"))
@@ -6145,6 +6155,17 @@
                    (if *rp:c3dsta* (strcat ", start station " (rtos *rp:c3dsta* 2 3)) "") "."))
     (princ "\n  The Civil 3D alignment could not be converted. Export it as LandXML and use RDLXI, or explode it to a polyline."))
   pl)
+
+;; v3.7 : any curve (spline, old polyline) as a 2D polyline of short chords
+(defun rp:curve-to-pl (x / len n i pts o)
+  (setq len (vl-catch-all-apply 'vlax-curve-getDistAtParam (list x (vlax-curve-getEndParam x))))
+  (if (and (numberp len) (> len 1e-9))
+    (progn
+      (setq n (max 8 (min 4000 (fix (+ 0.999 len)))) i 0)
+      (repeat (1+ n)
+        (setq pts (cons (list (rp:p2 (vlax-curve-getPointAtDist x (* len (/ (float i) n)))) 0.0) pts) i (1+ i)))
+      (if (setq o (rp:mkpl (reverse pts) (cdr (assoc 8 (entget x))) 0.0 nil))
+        (vlax-vla-object->ename o)))))
 
 ;;----------------------------------------------------------------------------
 ;;  LandXML 1.2 alignment export / import
@@ -6218,7 +6239,10 @@
       (write-line "      </CoordGeom>" f)
       ;; v3.7 : the road profile (PVIs and parabolic vertical curves) and the ground
       (foreach l (rp:lx-profile e nm) (write-line l f))
-      (foreach l '("    </Alignment>" "  </Alignments>" "</LandXML>") (write-line l f))
+      (foreach l '("    </Alignment>" "  </Alignments>") (write-line l f))
+      ;; v3.7 : the finished road surface (RDC3D Export)
+      (if *rp:lx-surf* (foreach l (rp:lx-surface e nm fac) (write-line l f)))
+      (write-line "</LandXML>" f)
       (close f)
       path)))
 
@@ -9439,6 +9463,7 @@
    ("RDPF"    "ROADPROFILE"     "Road profile : levels, vertical curves, long section, 3D line")
    ("RDSE"    "ROADSUPER"       "Superelevation on bends : rates, runoff, sections, diagram")
    ("RDSP"    "ROADSPIRAL"      "Spiral transition curves (clothoids) on every bend")
+   ("RDC3D"   "ROADCIVIL"       "Civil 3D link : alignment + profiles in, LandXML with surface out, 3D lines")
    ("RDW"     "ROADWIDEN"       "Lane widening")
    ("RDT"     "ROADTAPER"       "Road taper (wider / narrower)")
    ("RDJ"     "ROADJUNCTION"    "Junction : kerb returns, Saudi standard, or roundabout")
@@ -9472,7 +9497,7 @@
           (foreach c *rp:cmds*
             (vla-AddMenuItem pm k (strcat (caddr c) "   (" (car c) ")") (strcat (chr 3) (chr 3) "_" (car c) " "))
             (setq k (1+ k))
-            (if (member (car c) '("RDSE" "RDRB" "RDPV" "RDLIVE" "RDLXI"))
+            (if (member (car c) '("RDC3D" "RDRB" "RDPV" "RDLIVE" "RDLXI"))
               (progn (vla-AddSeparator pm k) (setq k (1+ k))))))
         (setq pm r))
       (if (= (vla-get-OnMenuBar pm) :vlax-false)
@@ -10187,6 +10212,11 @@
       (setq zs (mapcar 'cadr pv))
       (setq out (append out (list (list "PVI levels" (strcat (rtos (apply 'min zs) 2 3) " to " (rtos (apply 'max zs) 2 3) " m")))))
       (setq i 0)
+      (if (> (length pv) 25)
+        ;; v3.7 : a sampled profile (Civil 3D import) : one line instead of hundreds
+        (setq out (append out (list (list "Grades" (strcat (itoa (1- (length pv))) " grades, steepest "
+                                                         (rtos (* 100.0 (apply 'max (mapcar '(lambda (a b) (abs (rp:prof-g a b))) pv (cdr pv)))) 2 2) " %"))))
+              i (length pv)))
       (while (< i (1- (length pv)))
         (setq a (nth i pv) b (nth (1+ i) pv))
         (setq out (append out (list (list (strcat "Grade " (rp:chfmt (car a)) " - " (rp:chfmt (car b)))
@@ -10782,6 +10812,274 @@
 (defun rp:sp-len (r) (if *rp:sp-v* *rp:sp-v* (rp:sp-auto r *rp:sp-spd* *rp:sp-hw* *rp:sp-se*)))
 
 (defun c:RDSP () (c:ROADSPIRAL))
+
+;;============================================================================
+;;  v3.7  CIVIL 3D LINK
+;;  RDC3D / ROADCIVIL :
+;;   Import  - a Civil 3D alignment becomes a polyline to build on (exploded,
+;;             spirals too), with its profiles : pick the design profile and
+;;             the ground profile; the road built on the line takes them over.
+;;   Surface - ground levels along the road centre line from a Civil 3D
+;;             surface (TIN or grid).
+;;   Export  - LandXML for Civil 3D : alignment (lines, arcs, spirals),
+;;             profile, ground, and the FINISHED ROAD SURFACE as a TIN from
+;;             the profile, the width and the crossfall / superelevation.
+;;   3D      - 3D polylines of the centre line, the edges and the shoulders at
+;;             design level (make them Civil 3D feature lines).
+;;  The Civil 3D parts use its ActiveX API (Profiles, ElevationAt,
+;;  FindElevationAtXY); every call is guarded, so plain AutoCAD only loses
+;;  the Import profiles and the Surface option.
+;;============================================================================
+;; keep the points of a (x y) line that matter : none of the dropped points is
+;; more than tol off the kept line (one pass, any length)
+(defun rp:simplify (pts tol / out a win b ok d)
+  (if (cddr pts)
+    (progn
+      (setq a (car pts) out (list a) win nil pts (cdr pts))
+      (while (cdr pts)
+        (setq b (cadr pts) ok T)
+        (foreach p (cons (car pts) win)
+          (if ok
+            (progn
+              (setq d (rp:ptline p a b))
+              (if (> d tol) (setq ok nil)))))
+        (if ok
+          (setq win (cons (car pts) win))
+          (setq a (car pts) out (cons a out) win nil))
+        (setq pts (cdr pts)))
+      (reverse (cons (car pts) out)))
+    pts))
+
+;; distance from p to the line through a and b
+(defun rp:ptline (p a b / l)
+  (setq l (distance a b))
+  (if (< l 1e-12)
+    (distance p a)
+    (/ (abs (- (* (- (car b) (car a)) (- (cadr a) (cadr p))) (* (- (car a) (car p)) (- (cadr b) (cadr a))))) l)))
+
+;; ---- Civil 3D alignment profiles : ((name start end prof) ...)
+(defun rp:c3d-profiles (al / ps n i p out a b)
+  (setq ps (vl-catch-all-apply 'vlax-get-property (list al 'Profiles)))
+  (if (and ps (not (vl-catch-all-error-p ps)))
+    (progn
+      (setq n (vl-catch-all-apply 'vlax-get-property (list ps 'Count)) i 0)
+      (if (numberp n)
+        (repeat n
+          (setq p (vl-catch-all-apply 'vlax-invoke-method (list ps 'Item i))
+                i (1+ i))
+          (if (not (vl-catch-all-error-p p))
+            (setq a   (vl-catch-all-apply 'vlax-get-property (list p 'StartingStation))
+                  b   (vl-catch-all-apply 'vlax-get-property (list p 'EndingStation))
+                  out (cons (list (vl-catch-all-apply 'vlax-get-property (list p 'Name))
+                                  (if (numberp a) a) (if (numberp b) b) p)
+                            out)))))))
+  (reverse out))
+
+;; profile sampled every step (m) from s0 to s1 : ((sta z) ...), simplified
+(defun rp:c3d-prof-sample (p s0 s1 step tol / s z out)
+  (setq s s0)
+  (while (<= s (+ s1 1e-6))
+    (setq z (vl-catch-all-apply 'vlax-invoke-method (list p 'ElevationAt (min s s1))))
+    (if (numberp z) (setq out (cons (list (min s s1) z) out)))
+    (setq s (if (and (< s s1) (> (+ s step) s1)) s1 (+ s step))))
+  (rp:simplify (reverse out) tol))
+
+;; choose a profile from the list by number (Enter = default, 0 = none)
+(defun rp:c3d-pick (pl msg def / k)
+  (initget 4)
+  (setq k (getint (strcat msg " (0 = none) <" (itoa def) ">: ")))
+  (if (null k) (setq k def))
+  (if (and (> k 0) (<= k (length pl))) (nth (1- k) pl)))
+
+;; Import : alignment -> polyline + its profiles (taken over by RDP)
+(defun rp:c3d-import (/ sel al e o pl s0 s1 dp gp d g k)
+  (while (and (setq sel (entsel "\nSelect the Civil 3D alignment: "))
+              (/= (cdr (assoc 0 (entget (car sel)))) "AECC_ALIGNMENT"))
+    (princ "\n  That is not a Civil 3D alignment."))
+  (if sel
+    (progn
+      (setq al (vlax-ename->vla-object (car sel)))
+      (if (setq e (rp:c3d-align (car sel)))
+        (progn
+          (setq o (vlax-ename->vla-object e) pl (rp:c3d-profiles al) k 0)
+          (if pl
+            (progn
+              (princ "\n  Profiles of this alignment:")
+              (foreach p pl
+                (setq k (1+ k))
+                (princ (strcat "\n    " (itoa k) "  " (if (= (type (car p)) 'STR) (car p) "?")
+                               (if (and (cadr p) (caddr p))
+                                 (strcat "   (" (rp:chfmt (cadr p)) " to " (rp:chfmt (caddr p)) ")") ""))))
+              (setq dp (rp:c3d-pick pl "\nDesign profile number" (length pl))
+                    gp (rp:c3d-pick pl "\nGround profile number" (if (> (length pl) 1) 1 0)))
+              (if (eq dp gp) (setq gp nil))
+              (setq s0 (if *rp:c3dsta* *rp:c3dsta* 0.0)
+                    s1 (+ s0 (vlax-curve-getDistAtParam o (vlax-curve-getEndParam o))))
+              (if (and dp (cdr (setq d (rp:c3d-prof-sample (nth 3 dp) (if (cadr dp) (max s0 (cadr dp)) s0)
+                                                           (if (caddr dp) (min s1 (caddr dp)) s1) 1.0 0.002))))
+                (progn
+                  (vlax-ldata-put o "RPLXPROF" (mapcar '(lambda (p) (list (car p) (cadr p) 0.0)) d))
+                  (princ (strcat "\n  Design profile read : " (itoa (length d)) " points (curves kept to 2 mm)."))))
+              (if (and gp (cdr (setq g (rp:c3d-prof-sample (nth 3 gp) (if (cadr gp) (max s0 (cadr gp)) s0)
+                                                           (if (caddr gp) (min s1 (caddr gp)) s1) 1.0 0.01))))
+                (progn
+                  (vlax-ldata-put o "RPLXGND" g)
+                  (princ (strcat "\n  Ground profile read : " (itoa (length g)) " points."))))
+              (if (and dp (null d)) (princ "\n  The design profile could not be read (ElevationAt failed).")))
+            (princ "\n  No profiles could be read from this alignment (only the line is imported)."))
+          (princ (strcat "\n  Now build the road : RDP, Centre line = Pick a line I already drew, select the new line"
+                         (if *rp:c3dsta* (strcat ", start chainage " (rtos *rp:c3dsta* 2 3)) "") "."))
+          (sssetfirst nil (ssadd e)))))))
+
+;; Surface : ground profile along road e from a Civil 3D surface
+(defun rp:c3d-ground (e / sel sf data fac st len iv step d z out p)
+  (while (and (setq sel (entsel "\nSelect the Civil 3D surface (existing ground): "))
+              (not (wcmatch (cdr (assoc 0 (entget (car sel)))) "AECC_*SURFACE*")))
+    (princ "\n  That is not a Civil 3D surface."))
+  (if sel
+    (progn
+      (setq sf   (vlax-ename->vla-object (car sel))
+            data (rp:xget e)
+            fac  (if (> (atof (rp:xv "FAC" data)) 0.0) (atof (rp:xv "FAC" data)) 1.0)
+            st   (atof (rp:xv "CHST" data))
+            len  (vlax-curve-getDistAtParam e (vlax-curve-getEndParam e))
+            iv   (if (> (atof (rp:xv "CHINT" data)) 0.0) (atof (rp:xv "CHINT" data)) 20.0)
+            step (* fac (max 1.0 (min 5.0 (/ iv 4.0))))
+            d    0.0)
+      (while (<= d (+ len 1e-6))
+        (setq p (vlax-curve-getPointAtDist e (min d len))
+              z (vl-catch-all-apply 'vlax-invoke-method (list sf 'FindElevationAtXY (car p) (cadr p))))
+        (if (numberp z) (setq out (cons (list (+ st (/ (min d len) fac)) (/ z fac)) out)))
+        (setq d (if (and (< d len) (> (+ d step) len)) len (+ d step))))
+      (setq out (rp:simplify (reverse out) 0.01))
+      (if (cdr out)
+        (progn
+          (vlax-ldata-put (vlax-ename->vla-object e) "ROADPRO_GROUND" out)
+          (princ (strcat "\n  Ground profile from the surface : " (itoa (length out)) " points, "
+                         (rp:chfmt (car (car out))) " to " (rp:chfmt (car (last out)))
+                         ". RDPF Draw shows it; RDX / RDR give cut and fill.")))
+        (princ "\n  The surface gave no levels along this road (outside the surface, or not Civil 3D).")))))
+
+;; ---- finished road surface : rows of points across the road at stations
+;; offsets (+ left) : shoulder, edge, CL, edge, shoulder. ((pts ...) ...)
+;; with pts = ((x y z) ...) in drawing units. nil without a profile
+(defun rp:fs-grid (e / data fac st len hw bg pv tb ds d offs cf ct z se row out v x)
+  (setq data (rp:xget e) pv (rp:prof-get e))
+  (if (cdr pv)
+    (progn
+      (setq fac (if (> (atof (rp:xv "FAC" data)) 0.0) (atof (rp:xv "FAC" data)) 1.0)
+            st  (atof (rp:xv "CHST" data))
+            len (vlax-curve-getDistAtParam e (vlax-curve-getEndParam e))
+            hw  (* 0.5 (atof (rp:xv "W" data)))
+            bg  (atof (rp:xv "BGAP" data))
+            tb  (rp:se-table e)
+            cf  (* 0.01 (rp:num "xcf"))
+            ct  (rp:val "xcamb")
+            *rp:len* len
+            offs (vl-remove nil (list (if (> bg 0.0) (+ hw bg)) hw 0.0 (- hw) (if (> bg 0.0) (- (+ hw bg))))))
+      ;; stations : every 2 m, every vertex, every PVI and curve end
+      (setq d 0.0)
+      (while (< d len) (setq ds (cons d ds) d (+ d (* 2.0 fac))))
+      (setq ds (cons len ds) v 0)
+      (repeat (1+ (fix (+ 0.5 (vlax-curve-getEndParam e))))
+        (if (setq d (vlax-curve-getDistAtParam e v)) (setq ds (cons d ds)))
+        (setq v (1+ v)))
+      (foreach x (rp:prof-stations pv (car (car pv)) (car (last pv)) 1e99) (setq ds (cons (* fac (- x st)) ds)))
+      (setq ds (vl-sort (vl-remove-if '(lambda (x) (or (< x -1e-6) (> x (+ len 1e-6)))) ds) '<) v nil)
+      (foreach x ds (if (or (null v) (> (- x (car v)) (* 0.05 fac))) (setq v (cons x v))))
+      (foreach d (reverse v)
+        (if (setq z (rp:prof-z pv (+ st (/ d fac))))
+          (progn
+            (setq se (if tb (rp:se-at tb d)) row nil)
+            (foreach o offs
+              (setq x (rp:offpt e d (* fac o))
+                    row (cons (list (car x) (cadr x)
+                                    (* fac (+ z (cond ((= o 0.0) 0.0)
+                                                      (se (* (abs o) (if (> o 0.0) (car se) (cadr se))))
+                                                      ((> o 0.0) (rp:edge-dz ct cf (abs o) T))
+                                                      (T (rp:edge-dz ct cf (abs o) nil))))))
+                              row)))
+            (setq out (cons (reverse row) out)))))
+      (reverse out))))
+
+;; LandXML <Surfaces> lines : TIN of the grid (two triangles per cell)
+(defun rp:lx-surface (e nm fac / g nc k id out faces r i)
+  (if (setq g (rp:fs-grid e))
+    (progn
+      (setq nc (length (car g)) id 0)
+      (setq out (list "  <Surfaces>"
+                      (strcat "    <Surface name=\"" (rp:xml-esc nm) " finished road\" desc=\"RoadPro finished road surface\">")
+                      "      <Definition surfType=\"TIN\">"
+                      "        <Pnts>"))
+      (foreach row g
+        (foreach p row
+          (setq id (1+ id)
+                out (cons (strcat "          <P id=\"" (itoa id) "\">" (rtos (/ (cadr p) fac) 2 4) " " (rtos (/ (car p) fac) 2 4)
+                                  " " (rtos (/ (caddr p) fac) 2 4) "</P>")
+                          out))))
+      (setq out (cons "        </Pnts>" out) out (cons "        <Faces>" out) r 0)
+      (repeat (1- (length g))
+        (setq i 1)
+        (repeat (1- nc)
+          (setq k (+ (* r nc) i)                     ; this row, column i ; the next row is + nc
+                out (cons (strcat "          <F>" (itoa k) " " (itoa (+ k nc)) " " (itoa (1+ k)) "</F>") out)
+                out (cons (strcat "          <F>" (itoa (1+ k)) " " (itoa (+ k nc)) " " (itoa (+ k nc 1)) "</F>") out)
+                i (1+ i)))
+        (setq r (1+ r)))
+      (append (reverse out) (list "        </Faces>" "      </Definition>" "    </Surface>" "  </Surfaces>")))))
+
+;; 3D : 3D polylines along the grid lines (CL, edges, shoulders)
+(defun rp:c3d-3dlines (e / g n j pts sa o names cnt)
+  (if (setq g (rp:fs-grid e))
+    (progn
+      (rp:mklayer "ROAD-3D-CL"   '(255 0 0)   nil 35)
+      (rp:mklayer "ROAD-3D-EDGE" '(255 255 255) nil 35)
+      (setq n (length (car g)) j 0 cnt 0)
+      (repeat n
+        (setq pts nil)
+        (foreach row g (setq pts (append (reverse (nth j row)) pts)))
+        (setq pts (reverse pts))
+        (if (> (length pts) 5)
+          (progn
+            (setq sa (vlax-make-safearray vlax-vbDouble (cons 0 (1- (length pts)))))
+            (vlax-safearray-fill sa pts)
+            (setq o (vla-Add3DPoly *rp:spc* sa) cnt (1+ cnt))
+            (vla-put-Layer o (if (= j (/ n 2)) "ROAD-3D-CL" "ROAD-3D-EDGE"))))
+        (setq j (1+ j)))
+      (princ (strcat "\n  " (itoa cnt) " 3D lines drawn (CL on ROAD-3D-CL, edges / shoulders on ROAD-3D-EDGE)."
+                     "\n  In Civil 3D : Create Feature Lines from Objects, or add them to a surface as breaklines.")))
+    (princ "\n  The road has no profile yet - add one with RDPF (or RDC3D Import) first.")))
+
+(defun c:ROADCIVIL (/ k sel e data path nm)
+  (rp:start) (rp:space) (rp:world) (rp:linetypes) (rp:layers)
+  (princ "\n  Import = Civil 3D alignment + profiles to a line   Surface = ground levels from a Civil 3D surface")
+  (princ "\n  Export = LandXML with alignment, profile and finished road surface   3D = 3D lines of CL and edges")
+  (initget "Import Surface Export 3D")
+  (setq k (getkword "\nCivil 3D link [Import/Surface/Export/3D] <Export>: "))
+  (if (null k) (setq k "Export"))
+  (if (= k "Import")
+    (rp:c3d-import)
+    (if (setq sel (rp:pick-road "\nSelect the road centre line (layer ROAD-CL): "))
+      (progn
+        (setq e (car sel) data (rp:xget e))
+        (cond
+          ((= k "Surface") (rp:c3d-ground e))
+          ((= k "3D") (rp:c3d-3dlines e))
+          (T
+           (setq nm   (if (/= (rp:xv "NAME" data) "") (rp:xv "NAME" data) "ROAD")
+                 path (strcat (getvar "DWGPREFIX") (vl-string-translate "\\/:*?\"<>| " "__________" nm) "_Civil3D.xml")
+                 *rp:lx-surf* T)
+           (if (rp:lx-export e path)
+             (princ (strcat "\n  LandXML for Civil 3D saved : " path
+                            "\n  It has the alignment" (if (rp:sp-recs e) " (with spirals)" "")
+                            (if (rp:prof-get e) ", the profile and the finished road surface (TIN)" " (no profile : add one with RDPF for levels and the surface)")
+                            (if (rp:gnd-get e) ", the ground profile" "") "."
+                            "\n  In Civil 3D : Insert > LandXML, tick the alignment and the surface."))
+             (princ (strcat "\n  Could not write " path " - is the file open?")))
+           (setq *rp:lx-surf* nil))))))
+  (rp:finish))
+
+(defun c:RDC3D () (c:ROADCIVIL))
 
 (defun c:ROADPRORESET ()
   (initget "Yes No")
