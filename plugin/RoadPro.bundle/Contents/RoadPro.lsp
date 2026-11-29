@@ -102,6 +102,12 @@
 ;;;         line that is already a road centre line is refused; a rebuild
 ;;;         that draws nothing says so; LandXML export time fixed; numbers
 ;;;         look the same whatever DIMZIN is; uninstall cleans the paths.
+;;;  v3.7 : BASIC / ADVANCED - RDP opens a simple Quick Road dialog (road
+;;;         type, centre line, what to draw); Advanced settings opens the
+;;;         full dialog and Basic mode comes back; the last one is kept.
+;;;         SHARP CORNERS - a centre line with sharp corners gives a road
+;;;         whose shoulders, barricades, strips and lines meet at the
+;;;         corners (they had gaps outside and loops inside).
 ;;;  v3.7 : ROAD PROFILE AND LEVELS (RDPF) - design profile of PVIs with
 ;;;         parabolic vertical curves (typed, or read from a CSV / TXT
 ;;;         file) and the existing ground along the centre line; checks of
@@ -330,7 +336,10 @@
   "    : text   { key = \"psum\"; width = 80; }"
   "  }"
   "  : text { label = \"Developed by https://www.surveyxdigital.com/\"; alignment = right; }"
-  "  ok_cancel;"
+  "  : row {"
+  "    : button { key = \"basicui\"; label = \"Basic mode...\"; width = 18; fixed_width = true; }"
+  "    ok_cancel;"
+  "  }"
   "  errtile;"
   "}"))
 
@@ -374,12 +383,15 @@
         *rp:live-run* nil
         *rp:replay*   nil
         *rp:presetcl* nil
+        *rp:ccache*   nil
         *rp:sv*     (mapcar '(lambda (v) (cons v (getvar v)))
-                            '("CMDECHO" "PLINETYPE" "PLINEWID" "FILLETRAD" "PEDITACCEPT" "OSMODE" "DIMZIN")))
+                            '("CMDECHO" "PLINETYPE" "PLINEWID" "FILLETRAD" "PEDITACCEPT" "OSMODE" "DIMZIN" "OFFSETGAPTYPE")))
   (vla-StartUndoMark *rp:doc*)
   ;; v3.6.2 : rtos follows DIMZIN - fixed so numbers, chainages and the
   ;; LandXML date look the same in every drawing (8 = as acadiso.dwt)
   (setvar "DIMZIN" 8)
+  ;; v3.7 : road edges keep sharp corners (1 / 2 rounded or cut them off)
+  (setvar "OFFSETGAPTYPE" 0)
   (setq *rp:mk0* (entlast) *rp:cset* nil *rp:cov* nil *rp:xc* nil *rp:lanes* nil *rp:cinx* nil)
   (setvar "CMDECHO" 0))
 
@@ -452,6 +464,7 @@
       (if (= (vl-string-trim " " (get_tile "rname")) "") (set_tile "rname" "ROAD-01"))
       (foreach k *rp:keys* (if (get_tile k) (rp:set k (get_tile k))))
       (rp:set "bc" (if (= (get_tile "ctype") "0") "0" "1"))
+      (rp:set "bpre" "5")                     ; v3.7 : Basic then shows "Custom"
       (done_dialog 1))))
 
 (defun rp:dialog (/ fn f id res)
@@ -484,7 +497,173 @@
           (action_tile "corr" "(rp:main-corr)")
           (action_tile "accept" "(rp:dlg-accept)")
           (action_tile "cancel" "(done_dialog 0)")
-          (setq res (if (= (start_dialog) 1) 'ok 'cancel)))
+          (action_tile "basicui" "(done_dialog 3)")
+          (setq res (start_dialog)
+                res (cond ((= res 1) 'ok) ((= res 3) 'basic) (T 'cancel))))
+        (setq res 'fail))
+      (if (and id (not (minusp id))) (unload_dialog id))
+      (vl-file-delete fn))
+    (setq res 'fail))
+  res)
+
+;;----------------------------------------------------------------------------
+;;  v3.7 : BASIC dialog (Quick Road) - three steps for everyday roads.
+;;  The full dialog is still there : "Advanced settings..." opens it and
+;;  "Basic mode..." comes back. RoadPro remembers the last one used.
+;;----------------------------------------------------------------------------
+(setq *rp:defaults* (append *rp:defaults* '(("uimode" . "0") ("bpre" . "0"))))
+
+;; road types : (name width settings) - width nil = keep the typed width
+(setq *rp:presets*
+  '(("Two-lane road  -  7.30 m (most roads)" "7.30"
+     (("ccarr" . "0") ("clmode" . "0") ("cmed" . "0") ("twoway" . "1") ("sset" . "0") ("srw" . "0")))
+    ("One-lane road  -  3.65 m (one way)" "3.65"
+     (("ccarr" . "0") ("clmode" . "0") ("cmed" . "0") ("twoway" . "0") ("sset" . "0") ("srw" . "0")))
+    ("Access / site road  -  5.50 m" "5.50"
+     (("ccarr" . "0") ("clmode" . "0") ("cmed" . "0") ("twoway" . "1") ("sset" . "0") ("srw" . "0")))
+    ("Divided road  -  2 + 2 lanes with a median" "17.30"
+     (("ccarr" . "1") ("clmode" . "1") ("clanl" . "2") ("clanr" . "2") ("clw" . "3.65") ("cmed" . "2")
+      ("cmedw" . "2.70") ("twoway" . "1") ("sset" . "0") ("srw" . "0")))
+    ("Road works / diversion  -  temporary, barricades" "7.30"
+     (("ccarr" . "0") ("clmode" . "0") ("cmed" . "0") ("twoway" . "1") ("sset" . "1") ("srw" . "1")))
+    ("Custom  -  my own width" nil nil)))
+
+(setq *rp:bdcl*
+ (list
+  "roadbasic : dialog {"
+  "  label = \"ROAD PRO  -  Quick Road  (Basic)\";"
+  "  : text { label = \"1. Choose the road   2. Say how you give the centre line   3. Tick what to draw.  Then OK.\"; }"
+  "  : boxed_column {"
+  "    label = \"1.  Road\";"
+  "    : popup_list { key = \"bpre\"; label = \"Road type:\"; edit_width = 46; }"
+  "    : row {"
+  "      : edit_box { key = \"width\"; label = \"Width (m):\";    edit_width = 7; }"
+  "      : edit_box { key = \"rname\"; label = \"Name:\";         edit_width = 12; }"
+  "      : edit_box { key = \"speed\"; label = \"Speed (km/h):\"; edit_width = 5; }"
+  "    }"
+  "  }"
+  "  : boxed_column {"
+  "    label = \"2.  Centre line\";"
+  "    : popup_list { key = \"mode\";  label = \"Centre line:\";   edit_width = 46; }"
+  "    : row {"
+  "      : popup_list { key = \"brnd\";   label = \"Corners:\";    edit_width = 30; }"
+  "      : edit_box   { key = \"radius\"; label = \"Radius (m):\"; edit_width = 6; }"
+  "    }"
+  "    : popup_list { key = \"units\"; label = \"Drawing units:\"; edit_width = 46; }"
+  "  }"
+  "  : boxed_column {"
+  "    label = \"3.  Draw\";"
+  "    : popup_list { key = \"bedge\"; label = \"Road edges:\"; edit_width = 46; }"
+  "    : row {"
+  "      : column {"
+  "        : toggle { key = \"hatch\"; label = \"Coloured road surface\"; }"
+  "        : toggle { key = \"mark\";  label = \"Road markings and arrows\"; }"
+  "        : toggle { key = \"bsign\"; label = \"Traffic signs\"; }"
+  "      }"
+  "      : column {"
+  "        : toggle { key = \"ch\";     label = \"Chainage marks\"; }"
+  "        : toggle { key = \"report\"; label = \"Report + Excel file\"; }"
+  "        : toggle { key = \"xsec\";   label = \"Cross section drawing\"; }"
+  "      }"
+  "    }"
+  "  }"
+  "  : text { key = \"bxtra\"; width = 74; }"
+  "  : row {"
+  "    : button { key = \"adv\"; label = \"Advanced settings...\"; width = 24; fixed_width = true; }"
+  "    ok_cancel;"
+  "  }"
+  "  errtile;"
+  "}"))
+
+(defun rp:bdlg-modes (/ p)
+  (setq p (atoi (get_tile "bpre")))
+  (mode_tile "width" (if (= p 3) 1 0))
+  (mode_tile "radius" (if (= (get_tile "brnd") "1") 0 1)))
+
+;; a road type was picked : its width (and edges for road works / divided roads)
+(defun rp:bdlg-preset (/ p w)
+  (setq p (nth (atoi (get_tile "bpre")) *rp:presets*))
+  (if (setq w (cadr p)) (set_tile "width" w))
+  (cond ((= (get_tile "bpre") "4") (set_tile "bedge" "1"))
+        ((= (get_tile "bpre") "3") (set_tile "bedge" "3")))
+  (rp:bdlg-modes))
+
+;; a width typed by hand that is not the road type's width : Custom
+(defun rp:bdlg-width (/ w)
+  (setq w (cadr (nth (atoi (get_tile "bpre")) *rp:presets*)))
+  (if (and w (not (equal (rp:dist (get_tile "width")) (rp:dist w) 1e-6)))
+    (set_tile "bpre" "5"))
+  (rp:bdlg-modes))
+
+(defun rp:bdlg-extra ()
+  (set_tile "bxtra"
+            (if (or (rp:corr-any) (member (rp:val "ptype") '("1" "2")))
+              (strcat "Also on from Advanced : " (if (rp:corr-any) (rp:corr-summary) "")
+                      (if (member (rp:val "ptype") '("1" "2")) "  + concrete pavement" ""))
+              "Lanes, median, sidewalks, drains, pavement and every size : press Advanced settings.")))
+
+;; T when the typed values are valid (else the error line says what is wrong)
+(defun rp:bdlg-check (/ bad v)
+  (foreach k (list (if (/= (get_tile "bpre") "3") '("width" "Road width" 0))
+                   '("speed" "Speed" 0)
+                   (if (= (get_tile "brnd") "1") '("radius" "Radius" 0)))
+    (if (and k (not bad))
+      (if (or (null (setq v (rp:dist (get_tile (car k))))) (<= v 0.0)) (setq bad k))))
+  (if bad
+    (progn (set_tile "error" (strcat (cadr bad) " must be a number greater than zero.")) (mode_tile (car bad) 2) nil)
+    T))
+
+;; write the Basic choices into the RoadPro settings
+(defun rp:bdlg-save (/ p e)
+  (setq p (atoi (get_tile "bpre")) e (get_tile "bedge"))
+  (foreach k '("rname" "width" "speed" "mode" "units" "radius" "hatch" "mark" "ch" "report" "xsec")
+    (rp:set k (get_tile k)))
+  (if (= (vl-string-trim " " (get_tile "rname")) "") (rp:set "rname" "ROAD-01"))
+  (rp:set "rmode" (get_tile "brnd"))
+  (rp:set "rref" "0")
+  (rp:set "sarr" (get_tile "mark"))
+  (if (= e "0")
+    (progn (rp:set "bl" "0") (rp:set "br" "0"))
+    (progn (rp:set "bl" "1") (rp:set "br" "1") (rp:set "etype" (itoa (1- (atoi e))))))
+  (foreach k '("sspeed" "swarn" "schev") (rp:set k (get_tile "bsign")))
+  (foreach kv (caddr (nth p *rp:presets*)) (rp:set (car kv) (cdr kv)))
+  (if (= p 3) (rp:set "width" (cadr (nth p *rp:presets*))))
+  (rp:set "bpre" (itoa p)))
+
+(defun rp:bdlg-accept (how)
+  (if (rp:bdlg-check) (progn (rp:bdlg-save) (done_dialog how))))
+
+;; Basic dialog : 'ok / 'cancel / 'advanced / 'fail
+(defun rp:basic-dialog (/ fn f id r res)
+  (setq fn (vl-filename-mktemp "roadbasic.dcl"))
+  (if (setq f (open fn "w"))
+    (progn
+      (foreach l *rp:bdcl* (write-line l f))
+      (close f)
+      (setq id (load_dialog fn))
+      (if (and id (not (minusp id)) (new_dialog "roadbasic" id))
+        (progn
+          (rp:fill "bpre"  (mapcar 'car *rp:presets*))
+          (rp:fill "mode"  '("Draw it now (pick the points)" "Pick a line I already drew"))
+          (rp:fill "brnd"  '("Keep my line as drawn" "Round every corner"))
+          (rp:fill "units" '("Meters  (1 unit = 1 m)" "Millimeters  (1 unit = 1 mm)"))
+          (rp:fill "bedge" '("None" "Barricades (red / white)" "Traffic cones" "Kerb stone"))
+          (set_tile "bpre" (if (nth (atoi (rp:val "bpre")) *rp:presets*) (rp:val "bpre") "5"))
+          (foreach k '("rname" "width" "speed" "mode" "units" "radius" "hatch" "mark" "ch" "report" "xsec")
+            (set_tile k (rp:val k)))
+          (set_tile "brnd" (if (= (rp:val "rmode") "1") "1" "0"))
+          (set_tile "bedge" (if (or (rp:on "bl") (rp:on "br")) (itoa (1+ (atoi (rp:val "etype")))) "0"))
+          (set_tile "bsign" (if (or (rp:on "sspeed") (rp:on "swarn") (rp:on "schev")) "1" "0"))
+          (rp:bdlg-extra)
+          (rp:bdlg-modes)
+          (action_tile "bpre"   "(rp:bdlg-preset)")
+          (action_tile "width"  "(rp:bdlg-width)")
+          (action_tile "brnd"   "(rp:bdlg-modes)")
+          (action_tile "adv"    "(rp:bdlg-accept 3)")
+          (action_tile "accept" "(rp:bdlg-accept 1)")
+          (action_tile "cancel" "(done_dialog 0)")
+          (setq r   (start_dialog)
+                res (cond ((= r 1) 'ok) ((= r 3) 'advanced) (T 'cancel))))
         (setq res 'fail))
       (if (and id (not (minusp id))) (unload_dialog id))
       (vl-file-delete fn))
@@ -607,8 +786,9 @@
 ;;----------------------------------------------------------------------------
 ;;  Geometry helpers
 ;;----------------------------------------------------------------------------
-;; Point at distance d along the curve, shifted sideways by off (+ = left)
-(defun rp:offpt (cl d off / par p dv l)
+;; Point at distance d along the curve, shifted sideways by off (+ = left).
+;; Plain normal offset : at a sharp vertex it leaves a gap outside and a loop inside.
+(defun rp:offpt0 (cl d off / par p dv l)
   (setq d   (max 0.0 (min d *rp:len*))
         par (vlax-curve-getParamAtDist cl d))
   (if (null par)
@@ -622,10 +802,93 @@
   (list (- (car p)  (* off (/ (cadr dv) l)))
         (+ (cadr p) (* off (/ (car dv) l)))))
 
+;;----------------------------------------------------------------------------
+;;  v3.7 : SHARP CORNERS.  A centre line drawn with sharp corners (no curve)
+;;  gave road edges with a sharp corner (OFFSET) but shoulders, barricades,
+;;  corridor strips and lines with a gap on the outside of the corner and a
+;;  loop on the inside, so nothing met at the corner. rp:offpt now follows
+;;  the true offset line : outside, the two sides are extended to meet at
+;;  the mitre point; inside, they stop where they cross.
+;;----------------------------------------------------------------------------
+;; sharp vertices of polyline cl : ((dist param turn len-before len-after) ...)
+(defun rp:corners (cl / key hit o n i b0 b1 p0 p1 p2 a1 a2 th out)
+  (setq key (list cl (vlax-curve-getEndParam cl) (vlax-curve-getDistAtParam cl (vlax-curve-getEndParam cl))))
+  (if (setq hit (assoc key *rp:ccache*))
+    (cdr hit)
+    (progn
+      (setq o (if (= (type cl) 'ENAME) (vlax-ename->vla-object cl) cl))
+      (if (= (vla-get-ObjectName o) "AcDbPolyline")
+        (progn
+          (setq n (fix (+ 0.5 (vlax-curve-getEndParam o))) i 1)
+          (while (< i n)
+            (setq b0 (vla-GetBulge o (1- i)) b1 (vla-GetBulge o i))
+            (if (and (< (abs b0) 1e-9) (< (abs b1) 1e-9))
+              (progn
+                (setq p0 (vlax-curve-getPointAtParam o (1- i))
+                      p1 (vlax-curve-getPointAtParam o i)
+                      p2 (vlax-curve-getPointAtParam o (1+ i)))
+                (if (and (> (distance p0 p1) 1e-9) (> (distance p1 p2) 1e-9))
+                  (progn
+                    (setq a1 (angle p0 p1) a2 (angle p1 p2)
+                          th (rem (- a2 a1) (* 2.0 pi)))
+                    (if (> th pi) (setq th (- th (* 2.0 pi))))
+                    (if (< th (- pi)) (setq th (+ th (* 2.0 pi))))
+                    (if (and (> (abs th) (/ pi 360.0)) (< (abs th) (* 0.97 pi)))
+                      (setq out (cons (list (vlax-curve-getDistAtParam o i) i th (distance p0 p1) (distance p1 p2)) out)))))))
+            (setq i (1+ i)))))
+      (setq *rp:ccache* (cons (cons key (reverse out)) (if (< (length *rp:ccache*) 8) *rp:ccache* (rp:take *rp:ccache* 7))))
+      (reverse out))))
+
+;; Point at distance d, offset off (+ left), following the true offset line
+(defun rp:offpt (cl d off / cs c s t0 th inside p1 v t1 t2 n1 n2 k r)
+  (if (or (< (abs off) 1e-9) (null (setq cs (rp:corners cl))))
+    (rp:offpt0 cl d off)
+    (progn
+      (foreach x cs
+        (if (and (not c) (< (abs (- d (car x))) (* (abs off) (/ (sin (* 0.5 (abs (caddr x)))) (cos (* 0.5 (abs (caddr x))))))))
+          (setq c x)))
+      (if (null c)
+        (rp:offpt0 cl d off)
+        (progn
+          (setq th     (caddr c)
+                t0     (min (* (abs off) (/ (sin (* 0.5 (abs th))) (cos (* 0.5 (abs th)))))
+                            (nth 3 c) (nth 4 c))
+                s      (- d (car c))
+                inside (or (and (> th 0.0) (> off 0.0)) (and (< th 0.0) (< off 0.0)))
+                v      (vlax-curve-getPointAtParam cl (cadr c))
+                t1     (rp:unit2 (vlax-curve-getPointAtParam cl (1- (cadr c))) v)
+                t2     (rp:unit2 v (vlax-curve-getPointAtParam cl (1+ (cadr c))))
+                n1     (list (- (cadr t1)) (car t1))
+                n2     (list (- (cadr t2)) (car t2))
+                k      (+ 1.0 (* (car t1) (car t2)) (* (cadr t1) (cadr t2))))
+          (cond
+            ((>= (abs s) t0) (rp:offpt0 cl d off))
+            ;; inside : the mitre point, where the two offset sides cross
+            (inside
+             (list (+ (car v) (/ (* off (+ (car n1) (car n2))) k))
+                   (+ (cadr v) (/ (* off (+ (cadr n1) (cadr n2))) k))))
+            ;; outside : the sides run on to the mitre point
+            ((<= s 0.0)
+             (list (+ (car v) (* off (car n1)) (* (car t1) (+ s s t0)))
+                   (+ (cadr v) (* off (cadr n1)) (* (cadr t1) (+ s s t0)))))
+            (T
+             (list (+ (car v) (* off (car n2)) (* (car t2) (- (+ s s) t0)))
+                   (+ (cadr v) (* off (cadr n2)) (* (cadr t2) (- (+ s s) t0)))))))))))
+
+;; n+1 stations from a to b, plus every sharp corner of cl between them
+(defun rp:dlist (cl a b n / out i x)
+  (setq i 0)
+  (repeat (1+ n) (setq out (cons (+ a (* (- b a) (/ (float i) n))) out) i (1+ i)))
+  (foreach c (rp:corners cl)
+    (if (and (> (car c) (+ (min a b) 1e-6)) (< (car c) (- (max a b) 1e-6))) (setq out (cons (car c) out))))
+  (setq out (vl-sort out (if (> b a) '< '>)) x nil)
+  (foreach d out (if (or (null x) (> (abs (- d (car x))) 1e-6)) (setq x (cons d x))))
+  (reverse x))
+
 ;; Local frame at distance d : (point  left-normal  tangent)
 (defun rp:frame (cl d / p q n)
-  (setq p (rp:offpt cl d 0.0)
-        q (rp:offpt cl d 1.0)
+  (setq p (rp:offpt0 cl d 0.0)
+        q (rp:offpt0 cl d 1.0)
         n (list (- (car q) (car p)) (- (cadr q) (cadr p))))
   (list p n (list (cadr n) (- (car n)))))
 
@@ -717,14 +980,19 @@
   h)
 
 ;; Solid fill inside outer object (optionally minus inner object)
-(defun rp:solidfill (outer inner lay elev / h)
+(defun rp:solidfill (outer inner lay elev / h r)
   (setq h (rp:newhatch "SOLID" T elev))
   (vla-put-Layer h lay)
-  (vla-AppendOuterLoop h (rp:objarr (list outer)))
-  (if inner (vla-AppendInnerLoop h (rp:objarr (list inner))))
-  (vla-Evaluate h)
-  (setq *rp:hatches* (cons h *rp:hatches*))
-  h)
+  ;; v3.7 : a shape with no area (a unit squeezed inside a sharp corner) is skipped
+  ;; instead of stopping the whole command
+  (setq r (vl-catch-all-apply
+            '(lambda ()
+               (vla-AppendOuterLoop h (rp:objarr (list outer)))
+               (if inner (vla-AppendInnerLoop h (rp:objarr (list inner))))
+               (vla-Evaluate h))))
+  (if (vl-catch-all-error-p r)
+    (progn (vl-catch-all-apply 'vla-Delete (list h)) nil)
+    (progn (setq *rp:hatches* (cons h *rp:hatches*)) h)))
 
 (defun rp:text (str pt h lay elev / tx)
   (setq tx (vla-AddText *rp:spc* str (rp:p3 pt elev) h))
@@ -857,14 +1125,15 @@
 ;;----------------------------------------------------------------------------
 ;; Solid band between side offsets o1 and o2 (+ left), chunked every 50 m.
 ;; lines = T also draws the two long boundary lines (black)
-(defun rp:band (cl a b o1 o2 lay elev fac lines / s0 s1 n i d pa pb bnd h)
+(defun rp:band (cl a b o1 o2 lay elev fac lines / s0 s1 n i d pa pb bnd h dl)
   (setq s0 a)
   (while (< s0 (- b 1e-6))
     (setq s1 (min b (+ s0 (* 50.0 fac)))
           n  (max 1 (fix (+ 0.999999 (/ (- s1 s0) fac))))
-          i  0 pa nil pb nil)
+          i  0 pa nil pb nil
+          dl (rp:dlist cl s0 s1 n) n (1- (length dl)))   ; v3.7 : sharp corners included
     (repeat (1+ n)
-      (setq d  (+ s0 (* (- s1 s0) (/ (float i) n)))
+      (setq d  (car dl) dl (cdr dl)
             pa (cons (rp:offpt cl d o1) pa)
             pb (cons (rp:offpt cl d o2) pb)
             i  (1+ i)))
@@ -883,8 +1152,8 @@
   (if lines
     (foreach o (list o1 o2)
       (setq i 0 pa nil n (max 1 (fix (+ 0.999999 (/ (- b a) fac)))))
-      (repeat (1+ n)
-        (setq pa (cons (list (rp:offpt cl (+ a (* (- b a) (/ (float i) n))) o) 0.0) pa) i (1+ i)))
+      (foreach d (rp:dlist cl a b n)
+        (setq pa (cons (list (rp:offpt cl d o) 0.0) pa)))
       (rp:mkpl (reverse pa) "ROAD-BARRIER-OUTLINE" elev nil)))
   (- b a))
 
@@ -939,11 +1208,9 @@
     (if (> de (- len (* 0.25 seg))) (setq de len))      ; no tiny slivers at the end
     (setq n  (max 1 (fix (+ 0.999999 (/ (- de d) step))))
           pa nil pb nil i 0)
-    (repeat (1+ n)
-      (setq dd (+ d (* (- de d) (/ (float i) n)))
-            pa (cons (rp:offpt cl dd d1) pa)
-            pb (cons (rp:offpt cl dd d2) pb)
-            i  (1+ i)))
+    (foreach dd (rp:dlist cl d de n)                    ; v3.7 : a unit across a sharp corner bends with it
+      (setq pa (cons (rp:offpt cl dd d1) pa)
+            pb (cons (rp:offpt cl dd d2) pb)))
     (rp:solidfill (rp:poly (append (reverse pa) pb) "ROAD-BARRIER-OUTLINE" elev)
                   nil
                   (cond (*rp:unitfill* *rp:unitfill*)
@@ -4683,14 +4950,15 @@
 ;; White strip between stations a and b; edge = T follows the edge (side sg)
 ;; Marking strip between stations a and b on side sg.
 ;; edge = T : 150 mm line ending "lo" inside the (tapered) edge; else between lo and hi
-(defun rp:mk-strip (obj a b sg profs hw fac elev edge fl lo hi / s0 s1 n i d o1 o2 pa pb)
+(defun rp:mk-strip (obj a b sg profs hw fac elev edge fl lo hi / s0 s1 n i d o1 o2 pa pb dl)
   (setq s0 a)
   (while (< s0 (- b 1e-6))
     (setq s1 (min b (+ s0 (* 50.0 fac)))
           n  (max 1 (fix (+ 0.999999 (/ (- s1 s0) fac))))
-          i  0 pa nil pb nil)
+          i  0 pa nil pb nil
+          dl (rp:dlist obj s0 s1 n) n (1- (length dl)))   ; v3.7 : sharp corners included
     (repeat (1+ n)
-      (setq d (+ s0 (* (- s1 s0) (/ (float i) n))))
+      (setq d (car dl) dl (cdr dl))
       (if edge
         (setq o2 (- (rp:soff profs hw d) lo) o1 (- o2 (if *rp:ew* *rp:ew* (* 0.15 fac))))
         (setq o1 lo o2 hi))
@@ -5117,14 +5385,15 @@
 ;; (tapers tp / widenings wp; hw = 0 and sg = 1 gives plain CL offsets).
 ;; kind = hatch kind or nil. lines = T draws both boundary lines on lay.
 ;; Returns (length area)
-(defun rp:cband (cl a b sg r1 r2 tp wp hw lay kind elev fac lines / s0 s1 n i d ed pa pb bnd h ar ang)
+(defun rp:cband (cl a b sg r1 r2 tp wp hw lay kind elev fac lines / s0 s1 n i d ed pa pb bnd h ar ang dl)
   (setq s0 a ar 0.0)
   (while (< s0 (- b 1e-6))
     (setq s1 (min b (+ s0 (* 25.0 fac)))
           n  (max 1 (fix (+ 0.999999 (/ (- s1 s0) fac))))
-          i  0 pa nil pb nil)
+          i  0 pa nil pb nil
+          dl (rp:dlist cl s0 s1 n) n (1- (length dl)))   ; v3.7 : sharp corners included
     (repeat (1+ n)
-      (setq d  (+ s0 (* (- s1 s0) (/ (float i) n)))
+      (setq d  (car dl) dl (cdr dl)
             ed (rp:edge-at tp wp hw d)
             pa (cons (rp:offpt cl d (* sg (+ ed r1))) pa)
             pb (cons (rp:offpt cl d (* sg (+ ed r2))) pb)
@@ -5144,20 +5413,16 @@
   (if lines
     (foreach r (list r1 r2)
       (setq i 0 pa nil n (max 1 (fix (+ 0.999999 (/ (- b a) fac)))))
-      (repeat (1+ n)
-        (setq d  (+ a (* (- b a) (/ (float i) n)))
-              pa (cons (list (rp:offpt cl d (* sg (+ (rp:edge-at tp wp hw d) r))) 0.0) pa)
-              i  (1+ i)))
+      (foreach d (rp:dlist cl a b n)
+        (setq pa (cons (list (rp:offpt cl d (* sg (+ (rp:edge-at tp wp hw d) r))) 0.0) pa)))
       (rp:mkpl (reverse pa) lay elev nil)))
   (list (- b a) ar))
 
 ;; Line along the road at distance r beyond the edge (one polyline)
 (defun rp:cline (cl a b sg r tp wp hw lay elev fac / i n d pa)
   (setq i 0 n (max 1 (fix (+ 0.999999 (/ (- b a) fac)))))
-  (repeat (1+ n)
-    (setq d  (+ a (* (- b a) (/ (float i) n)))
-          pa (cons (list (rp:offpt cl d (* sg (+ (rp:edge-at tp wp hw d) r))) 0.0) pa)
-          i  (1+ i)))
+  (foreach d (rp:dlist cl a b n)
+    (setq pa (cons (list (rp:offpt cl d (* sg (+ (rp:edge-at tp wp hw d) r))) 0.0) pa)))
   (rp:mkpl (reverse pa) lay elev nil))
 
 ;; Label along the road every 100 m (at least once) at side offset off
@@ -6755,14 +7020,15 @@
   (reverse out))
 
 ;; Paved shoulder band along a widening profile (side sg, stations a..b)
-(defun rp:band-prof (cl a b sg hw gap prof lay elev fac / s0 s1 n i d o pa pb bnd h)
+(defun rp:band-prof (cl a b sg hw gap prof lay elev fac / s0 s1 n i d o pa pb bnd h dl)
   (setq s0 a)
   (while (< s0 (- b 1e-6))
     (setq s1 (min b (+ s0 (* 50.0 fac)))
           n  (max 1 (fix (+ 0.999999 (/ (- s1 s0) (* 0.5 fac)))))
-          i  0 pa nil pb nil)
+          i  0 pa nil pb nil
+          dl (rp:dlist cl s0 s1 n) n (1- (length dl)))   ; v3.7 : sharp corners included
     (repeat (1+ n)
-      (setq d  (+ s0 (* (- s1 s0) (/ (float i) n)))
+      (setq d  (car dl) dl (cdr dl)
             o  (rp:prof-o prof d)
             pa (cons (rp:offpt cl d (* sg (+ hw o))) pa)
             pb (cons (rp:offpt cl d (* sg (+ hw o gap))) pb)
@@ -7979,8 +8245,8 @@
 ;; points along the road side at offset o (+ left) from station a to b
 (defun rp:side-pts (obj a b o fac / n i out)
   (setq n (max 1 (fix (+ 0.999999 (/ (abs (- b a)) (* 0.5 fac))))) i 0)
-  (repeat (1+ n)
-    (setq out (cons (rp:offpt obj (+ a (* (- b a) (/ (float i) n))) o) out) i (1+ i)))
+  (foreach d (rp:dlist obj a b n)
+    (setq out (cons (rp:offpt obj d o) out)))
   (reverse out))
 
 ;; Side road for ROADROUNDABOUT : drawn from the centre O, or selected
@@ -9100,7 +9366,18 @@
         (vla-InsertInMenuBar pm (vla-get-Count (vla-get-MenuBar acad)))))))
 
 (defun c:ROADHELP ()
-  (princ (strcat "\n================ ROAD PRO v" *rp:ver* " - COMMANDS ================"))
+  ;; v3.7 : the few commands most people need first, in plain words
+  (princ (strcat "\n================ ROAD PRO v" *rp:ver* " - START HERE ================"))
+  (foreach c '(("RDP"  "Build a road : choose the road type, draw or pick the centre line, OK")
+               ("RDB"  "You moved or changed the centre line : draw the road again")
+               ("RDR"  "Report tables and an Excel file of the road")
+               ("RDX"  "Cross section drawing")
+               ("RDPF" "Levels : road profile and long section")
+               ("RDJ"  "Add a junction or a roundabout")
+               ("U"    "Undo the last RoadPro command"))
+    (princ (strcat "\n  " (rp:pad (car c) 8) (cadr c))))
+  (princ "\n  RDP opens the Basic dialog; its Advanced settings button shows every setting.")
+  (princ (strcat "\n================ ALL COMMANDS ================"))
   (foreach c *rp:cmds*
     (princ (strcat "\n  " (rp:pad (car c) 12) (rp:pad (cadr c) 18) (caddr c))))
   (princ (strcat "\n  Live update : " (if (rp:live-on) "ON" "OFF")
@@ -9115,7 +9392,12 @@
 ;;----------------------------------------------------------------------------
 (defun c:ROADPRO (/ res)
   (rp:start)
-  (setq res (rp:dialog))
+  ;; v3.7 : Basic (Quick Road) or Advanced dialog, the last one used
+  (setq res (if (= (rp:val "uimode") "1") (rp:dialog) (rp:basic-dialog)))
+  (while (member res '(advanced basic))
+    (if (= res 'advanced)
+      (progn (rp:set "uimode" "1") (setq res (rp:dialog)))
+      (progn (rp:set "uimode" "0") (setq res (rp:basic-dialog)))))
   (if (= res 'fail)
     (progn
       (princ "\nDialog not available - using command line.")
