@@ -29,6 +29,22 @@ NEXT RELEASE  -  AutoCAD plugin v3.7 : EASIER TO USE
     a gap on the outside of the corner and overlap on the inside.
   - RDHELP starts with the few commands most people need.
 
+  SUPERELEVATION ON BENDS
+  New command RDSE (ROADSUPER) - select a road, then:
+  - Settings : maximum superelevation (6 % usual), normal crossfall and
+               design speed. The rate of every bend follows from its
+               radius (AASHTO method), with runoff and runout lengths,
+               2/3 on the straight and 1/3 on the curve, about the CL.
+  - Table    : rate, runoff and the chainages of normal crown, level
+               crown, reverse crown and full superelevation of each bend.
+  - Diagram  : left and right edge crossfall against chainage.
+  - Off.
+  Checks: radius below the minimum for the speed, curves too short for
+  full superelevation, transitions of two bends that overlap.
+  RDX sections tilt on the bends and show each side's crossfall; RDR
+  adds the table (and a SUPERELEVATION sheet in Excel); the edge levels
+  of the LEVELS sheet follow the tilt. Edit a bend and its rate follows.
+
   ROAD PROFILE AND LEVELS
   New command RDPF (ROADPROFILE) - select a road, then:
   - Pvi    : type the PVIs (chainage, level, vertical curve length).

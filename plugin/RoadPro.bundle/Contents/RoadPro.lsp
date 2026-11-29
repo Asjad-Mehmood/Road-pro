@@ -102,6 +102,10 @@
 ;;;         line that is already a road centre line is refused; a rebuild
 ;;;         that draws nothing says so; LandXML export time fixed; numbers
 ;;;         look the same whatever DIMZIN is; uninstall cleans the paths.
+;;;  v3.7 : SUPERELEVATION (RDSE) - the road tilts on every bend: rate by
+;;;         radius and speed (AASHTO), runoff / runout, checks; RDX
+;;;         sections tilt, RDR has the table and the edge levels follow;
+;;;         superelevation diagram.
 ;;;  v3.7 : BASIC / ADVANCED - RDP opens a simple Quick Road dialog (road
 ;;;         type, centre line, what to draw); Advanced settings opens the
 ;;;         full dialog and Basic mode comes back; the last one is kept.
@@ -2291,12 +2295,19 @@
                            sched)
                    (list (list "-" "No sign schedule" "" "" "" "" "" ""))))
       ;; ---- v3.7 : vertical alignment and levels ----
-      (setq rows (append rows (rp:prof-report-rows e))
-            *rp:csv-extra* (if (setq lv (rp:prof-rows e))
-                             (list (list "LEVELS (m)"
-                                         '("Chainage" "CL design level" "Ground level" "Cut (+) / Fill (-)"
-                                           "Left edge level" "Right edge level")
-                                         lv))))
+      (setq rows (append rows (rp:prof-report-rows e) (rp:se-rows e nil))
+            *rp:csv-extra* (append
+                             (if (setq lv (rp:se-rows e T))
+                               (list (list "SUPERELEVATION"
+                                           '("Curve" "Turn" "Radius (m)" "e (%)" "Runoff (m)" "Runout (m)"
+                                             "Normal crown" "Level crown" "Reverse crown" "Full super start"
+                                             "Full super end" "Reverse crown" "Level crown" "Normal crown")
+                                           lv)))
+                             (if (setq lv (rp:prof-rows e))
+                               (list (list "LEVELS (m)"
+                                           '("Chainage" "CL design level" "Ground level" "Cut (+) / Fill (-)"
+                                             "Left edge level" "Right edge level")
+                                           lv)))))
       ;; ---- Excel (CSV) ----
       (setq path (rp:write-csv
                    (strcat (getvar "DWGPREFIX")
@@ -2625,7 +2636,8 @@
   (setq x  (max (- *rp:xhw*) (min *rp:xhw* x))
         mw (if *rp:xc* (car *rp:xc*) 0.0)
         mo (if *rp:xc* (cadr *rp:xc*) 0.0))
-  (cond ((= *rp:ct* "1") (* -1.0 *rp:cf* x))
+  (cond (*rp:xse* (if (< x 0.0) (* (car *rp:xse*) (- x)) (* (cadr *rp:xse*) x)))   ; v3.7 : superelevation
+        ((= *rp:ct* "1") (* -1.0 *rp:cf* x))
         ((= *rp:ct* "2") (* *rp:cf* x))
         ((> mw 0.0) (* -1.0 *rp:cf* (max 0.0 (- (abs (- x mo)) (* 0.5 mw)))))
         (T (* -1.0 *rp:cf* (abs x)))))
@@ -2634,6 +2646,8 @@
 (defun rp:xsurf (dy / mw mo)
   (setq mw (if *rp:xc* (car *rp:xc*) 0.0) mo (if *rp:xc* (cadr *rp:xc*) 0.0))
   (cond
+   (*rp:xse*
+    (list (list (- *rp:xhw*) (+ (rp:ys (- *rp:xhw*)) dy)) (list 0.0 dy) (list *rp:xhw* (+ (rp:ys *rp:xhw*) dy))))
    ((and (= *rp:ct* "0") (> mw 0.0))
     (list (list (- *rp:xhw*) (+ (rp:ys (- *rp:xhw*)) dy)) (list (- mo (* 0.5 mw)) dy) (list (+ mo (* 0.5 mw)) dy)
           (list *rp:xhw* (+ (rp:ys *rp:xhw*) dy))))
@@ -2724,7 +2738,11 @@
                   (list (rp:xp (car pm) (cadr pm)) (* 0.12 fac) 0.0)
                   (list (rp:xp (car p2) (cadr p2)) 0.0 0.0))
             "ROAD-XSEC-TEXT" 0.0)
-  (rp:xmtext (strcat (rtos (rp:num "xcf") 2 1) "%") (list x (+ (rp:ys x) (* 0.35 fac) (* 1.2 th))) th))
+  (rp:xmtext (strcat (if *rp:xse*
+                         (rtos (* 100.0 (abs (if (< x 0.0) (car *rp:xse*) (cadr *rp:xse*)))) 2 2)
+                         (rtos (rp:num "xcf") 2 1))
+                       "%")
+             (list x (+ (rp:ys x) (* 0.35 fac) (* 1.2 th))) th))
 
 ;; sign post with footing and sign face; dims = T adds clearance dimension + note
 (defun rp:xpost (px py sclr spl spd fac th dims / po)
@@ -2867,7 +2885,14 @@
   (vla-put-LinetypeScale ln (/ (* 0.12 fac) (getvar "LTSCALE")))
   (rp:xmtext "CL" (list 0.0 (+ top (* 1.0 th))) (* 1.4 th))
   ;; ---- crossfall ----
-  (if (> *rp:cf* 0.0)
+  (if *rp:xse*
+    ;; v3.7 : each side's own crossfall, arrow pointing downhill
+    (progn
+      (if (> (abs (car *rp:xse*)) 1e-6)
+        (rp:xfall (* -0.5 hw) (if (> (car *rp:xse*) 0.0) 1.0 -1.0) th fac))
+      (if (> (abs (cadr *rp:xse*)) 1e-6)
+        (rp:xfall (* 0.5 hw) (if (> (cadr *rp:xse*) 0.0) -1.0 1.0) th fac))))
+  (if (and (not *rp:xse*) (> *rp:cf* 0.0))
     (if (= *rp:ct* "0")
       (progn (rp:xfall (* -0.5 hw) -1.0 th fac) (rp:xfall (* 0.5 hw) 1.0 th fac))
       (rp:xfall 0.0 (if (= *rp:ct* "1") 1.0 -1.0) th fac)))
@@ -2996,7 +3021,7 @@
 ;; mode "0" typical / "1" one chainage / "2" every interval
 (defun rp:xsec-run (e mode / data fac obj len st hw bl br bc bgap bwid two spd nm curves strs
                        pt ch d dl k iv n vg tt top dx dy lx th)
-  (setq *rp:xz0* nil
+  (setq *rp:xz0* nil *rp:xse* nil
         data (rp:xget e)
         fac  (atof (rp:xv "FAC" data)))
   (if (<= fac 0.0) (setq fac 1.0))
@@ -3067,12 +3092,16 @@
        (rp:xsection pt hw bgap bwid bl br bc fac two spd
                     (strcat "TYPICAL CROSS SECTION  -  " nm) ""))))
   (if *rp:hatches* (rp:toback *rp:hatches*))
-  (setq *rp:cset* nil *rp:xc* nil *rp:xz0* nil)
+  (setq *rp:cset* nil *rp:xc* nil *rp:xz0* nil *rp:xse* nil)
   (princ))
 
 ;; v3.7 : section note with the CL design / ground level (sets *rp:xz0*)
-(defun rp:xnote2 (e d curves strs fac st / a b)
+(defun rp:xnote2 (e d curves strs fac st / a b tb)
+  (setq *rp:xse* (if (setq tb (rp:se-table e)) (rp:se-at tb d)))
   (setq a (rp:xnote d curves strs fac) b (rp:prof-note e (+ st (/ d fac))))
+  (if *rp:xse*
+    (setq b (strcat b (if (= b "") "" "   |   ") "Crossfall left " (rp:sgn3 (* 100.0 (car *rp:xse*)))
+                    " %, right " (rp:sgn3 (* 100.0 (cadr *rp:xse*))) " % (+ = edge higher)")))
   (cond ((= b "") a) ((= a "") b) (T (strcat a "   |   " b))))
 
 ;;----------------------------------------------------------------------------
@@ -8724,7 +8753,7 @@
   (setq obj (vlax-ename->vla-object e))
   (foreach k (vlax-ldata-list obj)
     (if (and (wcmatch (strcase (car k)) "ROADPRO_*")
-             (not (member (strcase (car k)) '("ROADPRO_PROFILE" "ROADPRO_GROUND")))   ; v3.7 : levels stay
+             (not (member (strcase (car k)) '("ROADPRO_PROFILE" "ROADPRO_GROUND" "ROADPRO_SUPER")))   ; v3.7 : levels stay
              (or (not keepset) (/= (strcase (car k)) "ROADPRO_SET")))
       (vlax-ldata-delete obj (car k)))))
 
@@ -8854,7 +8883,7 @@
     (progn
       (foreach k (vlax-ldata-list obj)
         (if (and (wcmatch (strcase (car k)) "ROADPRO_*,RPJHEAD")
-                 (not (member (strcase (car k)) '("ROADPRO_SET" "ROADPRO_PROFILE" "ROADPRO_GROUND"))))
+                 (not (member (strcase (car k)) '("ROADPRO_SET" "ROADPRO_PROFILE" "ROADPRO_GROUND" "ROADPRO_SUPER"))))
           (vlax-ldata-delete obj (car k))))
       (vlax-ldata-put obj "ROADPRO_ALL" (list h))
       (vlax-ldata-put obj "ROADPRO_OPSV" 1)
@@ -9326,6 +9355,7 @@
    ("RDSEC"   "ROADSECTIONS"    "Straight sections S1, S2 ... on plan")
    ("RDX"     "ROADXSEC"        "Cross sections to corridor limit, pro dimensions + level table")
    ("RDPF"    "ROADPROFILE"     "Road profile : levels, vertical curves, long section, 3D line")
+   ("RDSE"    "ROADSUPER"       "Superelevation on bends : rates, runoff, sections, diagram")
    ("RDW"     "ROADWIDEN"       "Lane widening")
    ("RDT"     "ROADTAPER"       "Road taper (wider / narrower)")
    ("RDJ"     "ROADJUNCTION"    "Junction : kerb returns, Saudi standard, or roundabout")
@@ -9359,7 +9389,7 @@
           (foreach c *rp:cmds*
             (vla-AddMenuItem pm k (strcat (caddr c) "   (" (car c) ")") (strcat (chr 3) (chr 3) "_" (car c) " "))
             (setq k (1+ k))
-            (if (member (car c) '("RDPF" "RDRB" "RDPV" "RDLIVE" "RDLXI"))
+            (if (member (car c) '("RDSE" "RDRB" "RDPV" "RDLIVE" "RDLXI"))
               (progn (vla-AddSeparator pm k) (setq k (1+ k))))))
         (setq pm r))
       (if (= (vla-get-OnMenuBar pm) :vlax-false)
@@ -9373,6 +9403,7 @@
                ("RDR"  "Report tables and an Excel file of the road")
                ("RDX"  "Cross section drawing")
                ("RDPF" "Levels : road profile and long section")
+               ("RDSE" "Bends : tilt the road on curves (superelevation)")
                ("RDJ"  "Add a junction or a roundabout")
                ("U"    "Undo the last RoadPro command"))
     (princ (strcat "\n  " (rp:pad (car c) 8) (cadr c))))
@@ -10012,7 +10043,7 @@
 
 ;; levels at the chainage interval for the report / Excel file : rows of
 ;; (chainage CL-design ground cut/fill left-edge right-edge)
-(defun rp:prof-rows (e / data fac st len iv pv gl hw cf ct lst c z zg out)
+(defun rp:prof-rows (e / data fac st len iv pv gl hw cf ct lst c z zg out tb se)
   ;; levels in m; c is reused for the chainage list
   (setq data (rp:xget e)
         pv   (rp:prof-get e)
@@ -10025,7 +10056,8 @@
             iv  (if (> (atof (rp:xv "CHINT" data)) 0.0) (atof (rp:xv "CHINT" data)) 20.0)
             hw  (* 0.5 (atof (rp:xv "W" data)))
             cf  (* 0.01 (rp:num "xcf"))
-            ct  (rp:val "xcamb"))
+            ct  (rp:val "xcamb")
+            tb  (rp:se-table e))
       ;; the road start and end, every multiple of the interval, every PVI
       (setq c (* iv (1+ (rp:floor (/ (+ st 1e-6) iv)))) lst (list st))
       (while (< c (- (+ st (/ len fac)) 1e-6)) (setq lst (cons c lst) c (+ c iv)))
@@ -10035,13 +10067,14 @@
       (foreach x lst (if (or (null c) (> (- x (car c)) 1e-6)) (setq c (cons x c))))
       (setq lst (reverse c))
       (foreach x lst
-        (setq z (if pv (rp:prof-z pv x)) zg (if gl (rp:gnd-z gl x)))
+        (setq z (if pv (rp:prof-z pv x)) zg (if gl (rp:gnd-z gl x))
+              se (if tb (rp:se-at tb (* fac (- x st)))))    ; v3.7 : superelevation
         (setq out (cons (list (rp:chfmt x)
                               (if z (rtos z 2 3) "-")
                               (if zg (rtos zg 2 3) "-")
                               (if (and z zg) (rp:sgn3 (- zg z)) "-")
-                              (if z (rtos (+ z (rp:edge-dz ct cf hw T)) 2 3) "-")
-                              (if z (rtos (+ z (rp:edge-dz ct cf hw nil)) 2 3) "-"))
+                              (if z (rtos (+ z (if se (* hw (car se)) (rp:edge-dz ct cf hw T))) 2 3) "-")
+                              (if z (rtos (+ z (if se (* hw (cadr se)) (rp:edge-dz ct cf hw nil))) 2 3) "-"))
                         out)))
       (reverse out))))
 
@@ -10143,6 +10176,251 @@
   (rp:finish))
 
 (defun c:RDPF () (c:ROADPROFILE))
+
+;;============================================================================
+;;  v3.7  SUPERELEVATION ON BENDS
+;;  RDSE / ROADSUPER : the road surface tilts towards the inside of every
+;;  bend. Rate e by the AASHTO parabolic distribution (method 5) :
+;;     Rmin = V^2 / 127 (emax + fmax)      e = emax (2 Rmin/R - (Rmin/R)^2)
+;;  rotation about the centre line, runoff Lr = hw e / delta and runout
+;;  Lt = hw NC / delta (delta = maximum relative gradient for the speed),
+;;  2/3 of the runoff on the straight, 1/3 on the curve.
+;;  Stored on the road : ROADPRO_SUPER = (emax% nc% speed) - kept through every
+;;  rebuild; the bends are read from the centre line each time, so an edited
+;;  curve gets its new superelevation by itself.
+;;  Used by : cross sections (RDX), edge levels (RDR / RDPF), the report and
+;;  Excel file (RDR), and the superelevation diagram (RDSE Diagram).
+;;============================================================================
+;; side friction factor and maximum relative gradient (%) by design speed
+(setq *rp:fmax*  '((30 0.20) (40 0.18) (50 0.16) (60 0.15) (70 0.14) (80 0.14)
+                   (90 0.13) (100 0.12) (110 0.11) (120 0.09))
+      *rp:relgr* '((30 0.75) (40 0.70) (50 0.65) (60 0.60) (70 0.55) (80 0.50)
+                   (90 0.47) (100 0.44) (110 0.41) (120 0.38)))
+
+(defun rp:spd-tab (tab spd / r)
+  (foreach k tab (if (and (not r) (>= (car k) spd)) (setq r k)))
+  (cadr (if r r (last tab))))
+
+;; rate for radius r (m) : fraction, 0 = normal crown kept
+(defun rp:se-rate (r v emax nc / rmin x e)
+  (setq rmin (/ (* v v) (* 127.0 (+ emax (rp:spd-tab *rp:fmax* v)))))
+  (cond
+    ((<= r rmin) emax)
+    (T
+     (setq x (/ rmin r) e (* emax (- (* 2.0 x) (* x x))))
+     (cond ((>= e nc) e)
+           ((> e (* 0.5 nc)) nc)            ; reverse crown at the normal crossfall
+           (T 0.0)))))                      ; flat enough : normal crown
+
+(defun rp:se-min-radius (v emax) (/ (* v v) (* 127.0 (+ emax (rp:spd-tab *rp:fmax* v)))))
+
+;; superelevation of road e : list of
+;; (n dir R(m) e Lr(m) Lt(m) a b F1 F2 rate) per curve, a b F1 F2 in drawing units,
+;; rate = slope change per metre ; plus *rp:se-nc* = normal crossfall (fraction)
+(defun rp:se-table (e / obj sp data fac hw emax nc v dl i r ee lr lt a b f1 f2 out)
+  (setq obj (vlax-ename->vla-object e) sp (vlax-ldata-get obj "ROADPRO_SUPER"))
+  (if sp
+    (progn
+      (setq data (rp:xget e)
+            fac  (if (> (atof (rp:xv "FAC" data)) 0.0) (atof (rp:xv "FAC" data)) 1.0)
+            hw   (* 0.5 (atof (rp:xv "W" data)))
+            emax (/ (car sp) 100.0) nc (/ (cadr sp) 100.0) v (caddr sp)
+            dl   (/ (rp:spd-tab *rp:relgr* v) 100.0)
+            *rp:se-nc* nc i 0)
+      (foreach c (rp:curves obj)
+        (setq i  (1+ i)
+              r  (/ (nth 2 c) fac)
+              ee (rp:se-rate r v emax nc))
+        (if (> ee 0.0)
+          (setq lr  (/ (* hw ee) dl)
+                lt  (/ (* hw nc) dl)
+                a   (car c) b (cadr c)
+                f1  (+ a (* fac (/ lr 3.0)))
+                f2  (- b (* fac (/ lr 3.0)))
+                out (cons (list i (nth 4 c) r ee lr lt a b f1 f2 (/ dl hw)) out))
+          (setq out (cons (list i (nth 4 c) r 0.0 0.0 0.0 (car c) (cadr c) nil nil 0.0) out))))
+      (list (reverse out) nc fac))))
+
+;; crossfall of both sides at distance d : (left right), + = edge higher than the CL
+(defun rp:se-at (tbl d / nc fac best o x)
+  (setq nc (cadr tbl) fac (caddr tbl) o (- nc))
+  (foreach c (car tbl)
+    (if (nth 8 c)
+      (progn
+        (setq x (/ (max 0.0 (- (nth 8 c) d) (- d (nth 9 c))) fac)
+              x (- (nth 3 c) (* x (nth 10 c))))
+        (if (> x o) (setq o x best c)))))
+  (cond
+    ((null best) (list (- nc) (- nc)))
+    (T
+     (setq x (if (> o nc) (- o) (- nc)))                 ; the inside follows once past reverse crown
+     (if (> (nth 1 best) 0)
+       (list x o)                                        ; left bend : the right side is outside
+       (list o x)))))
+
+;; distance of each change point before the full-super point F1 (m) :
+;; normal crown, level crown (outside 0 %), reverse crown, full super
+(defun rp:se-points (c nc / k)
+  (setq k (/ 1.0 (nth 10 c)))
+  (list (* k (+ (nth 3 c) nc)) (* k (nth 3 c)) (* k (- (nth 3 c) nc)) 0.0))
+
+;; checks : texts
+(defun rp:se-check (tbl sp / out v rmin prev)
+  (setq v (caddr sp) rmin (rp:se-min-radius v (/ (car sp) 100.0)))
+  (foreach c (car tbl)
+    (if (< (nth 2 c) rmin)
+      (setq out (cons (strcat "C" (itoa (car c)) " : radius " (rtos (nth 2 c) 2 1) " m is below the minimum "
+                              (rtos rmin 2 1) " m for " (itoa v) " km/h at " (rtos (car sp) 2 1) " % - lower the speed or use a bigger radius.") out)))
+    (if (and (nth 8 c) (> (nth 8 c) (nth 9 c)))
+      (setq out (cons (strcat "C" (itoa (car c)) " : the curve is too short to reach full superelevation ("
+                              (rtos (* 100.0 (nth 3 c)) 2 1) " %).") out)))
+    (if (and prev (nth 8 c) (nth 8 prev)
+             (< (- (- (nth 8 c) (* (caddr tbl) (car (rp:se-points c (cadr tbl)))))
+                   (+ (nth 9 prev) (* (caddr tbl) (car (rp:se-points prev (cadr tbl))))))
+                0.0))
+      (setq out (cons (strcat "C" (itoa (car prev)) " and C" (itoa (car c)) " : their transitions overlap - "
+                              (if (= (nth 1 c) (nth 1 prev)) "the road stays tilted between them." "reverse curves : lengthen the straight between them."))
+                      out)))
+    (if (nth 8 c) (setq prev c)))
+  (reverse out))
+
+;; report rows (csv = nil) or Excel rows (csv = T)
+(defun rp:se-ch (st fac x) (rp:chfmt (+ st (/ x fac))))
+
+(defun rp:se-rows (e csv / tbl sp st fac hd cr p)
+  (setq sp (vlax-ldata-get (vlax-ename->vla-object e) "ROADPRO_SUPER"))
+  (if (and sp (setq tbl (rp:se-table e)))
+    (progn
+      (setq st (atof (rp:xv "CHST" (rp:xget e))) fac (caddr tbl)
+            hd (list (list "#" "SUPERELEVATION")
+                     (list "Design" (strcat "emax " (rtos (car sp) 2 1) " %, normal crossfall " (rtos (cadr sp) 2 1)
+                                            " %, " (itoa (caddr sp)) " km/h, about the CL"))))
+      (foreach c (car tbl)
+        (setq cr
+          (cons
+            (cond
+              ((and csv (nth 8 c))
+               (setq p (rp:se-points c (cadr tbl)))
+               (append (list (strcat "C" (itoa (car c))) (if (> (nth 1 c) 0) "Left" "Right")
+                             (rtos (nth 2 c) 2 2) (rtos (* 100.0 (nth 3 c)) 2 2)
+                             (rtos (nth 4 c) 2 2) (rtos (nth 5 c) 2 2))
+                       (mapcar '(lambda (x) (rp:se-ch st fac (- (nth 8 c) (* fac x)))) p)
+                       (mapcar '(lambda (x) (rp:se-ch st fac (+ (nth 9 c) (* fac x)))) (reverse p))))
+              (csv
+               (list (strcat "C" (itoa (car c))) (if (> (nth 1 c) 0) "Left" "Right")
+                     (rtos (nth 2 c) 2 2) "0" "-" "-" "normal crown kept"))
+              ((nth 8 c)
+               (list (strcat "C" (itoa (car c)) "  R " (rtos (nth 2 c) 2 1) " m")
+                     (strcat "e " (rtos (* 100.0 (nth 3 c)) 2 2) " %, full " (rp:se-ch st fac (nth 8 c))
+                             " - " (rp:se-ch st fac (nth 9 c)) ", runoff " (rtos (nth 4 c) 2 1) " m")))
+              (T
+               (list (strcat "C" (itoa (car c)) "  R " (rtos (nth 2 c) 2 1) " m") "normal crown kept (flat curve)")))
+            cr)))
+      (if csv (reverse cr) (append hd (reverse cr))))))
+
+(defun rp:se-print (e / tbl sp)
+  (setq sp (vlax-ldata-get (vlax-ename->vla-object e) "ROADPRO_SUPER"))
+  (if (null sp)
+    (princ "\n  No superelevation on this road yet (RDSE, Settings).")
+    (progn
+      (setq tbl (rp:se-table e))
+      (foreach r (rp:se-rows e nil)
+        (princ (strcat "\n  " (if (= (car r) "#") (cadr r) (strcat (rp:pad (car r) 20) (cadr r))))))
+      (foreach m (rp:se-check tbl sp) (princ (strcat "\n  Check: " m)))))
+  (princ))
+
+;; superelevation diagram : left / right edge crossfall against chainage,
+;; datum (0 %) starting at pt, 1 % drawn as vs drawing units
+(defun rp:se-diagram (e pt / tbl data fac st len iv th vs d pl pr s x0 y0 c lim k sp)
+  (setq tbl  (rp:se-table e)
+        sp   (vlax-ldata-get (vlax-ename->vla-object e) "ROADPRO_SUPER")
+        data (rp:xget e)
+        fac  (caddr tbl)
+        st   (atof (rp:xv "CHST" data))
+        len  (vlax-curve-getDistAtParam e (vlax-curve-getEndParam e))
+        iv   (if (> (atof (rp:xv "CHINT" data)) 0.0) (atof (rp:xv "CHINT" data)) 20.0)
+        th   (* fac (rp:num "txth"))
+        vs   (* 1.0 fac)
+        x0   (car pt) y0 (cadr pt) d 0.0
+        lim  (* 100.0 (/ (car sp) 100.0)))
+  (rp:prof-layers)
+  (rp:mklayer "ROAD-SUPER-LEFT"  '(0 110 220) nil 35)
+  (rp:mklayer "ROAD-SUPER-RIGHT" '(230 30 30) nil 35)
+  ;; lines at 0, +-NC and +-emax
+  (foreach v (list 0.0 (cadr sp) (- (cadr sp)) lim (- lim))
+    (rp:line (list x0 (+ y0 (* v vs))) (list (+ x0 len) (+ y0 (* v vs)))
+             (if (= v 0.0) "ROAD-PROFILE" "ROAD-PROFILE-GRID") 0.0)
+    (rp:ltext (strcat (rp:sgn3 v) " %") (list (- x0 (* 7.0 th)) (+ y0 (* v vs))) (* 0.7 th) "ROAD-PROFILE-TEXT"))
+  ;; edges, every metre and at every change point
+  (setq k nil)
+  (while (< d len) (setq k (cons d k) d (+ d fac)))
+  (setq k (cons len k))
+  (foreach c (car tbl)
+    (if (nth 8 c)
+      (foreach x (rp:se-points c (cadr tbl))
+        (setq k (cons (- (nth 8 c) (* fac x)) (cons (+ (nth 9 c) (* fac x)) k))))))
+  (setq k (vl-sort (vl-remove-if '(lambda (x) (or (< x 0.0) (> x len))) k) '<))
+  (foreach x k
+    (setq s  (rp:se-at tbl x)
+          pl (cons (list (list (+ x0 x) (+ y0 (* 100.0 (car s) vs))) 0.0) pl)
+          pr (cons (list (list (+ x0 x) (+ y0 (* 100.0 (cadr s) vs))) 0.0) pr)))
+  (rp:mkpl (reverse pl) "ROAD-SUPER-LEFT" 0.0 nil)
+  (rp:mkpl (reverse pr) "ROAD-SUPER-RIGHT" 0.0 nil)
+  ;; curve names, chainage ticks
+  (foreach c (car tbl)
+    (rp:pf-text (strcat "C" (itoa (car c)) (if (> (nth 3 c) 0.0) (strcat "  e " (rtos (* 100.0 (nth 3 c)) 2 1) "%") "  NC"))
+                (list (+ x0 (* 0.5 (+ (nth 6 c) (nth 7 c)))) (+ y0 (* (+ lim 1.5) vs))) (* 0.8 th) 0.0))
+  (setq c (* iv (1+ (rp:floor (/ (+ st 1e-6) iv)))))
+  (while (< (* fac (- c st)) len)
+    (rp:line (list (+ x0 (* fac (- c st))) (+ y0 (* (- lim) vs))) (list (+ x0 (* fac (- c st))) (+ y0 (* (- (+ lim 0.5)) vs)))
+             "ROAD-PROFILE" 0.0)
+    (rp:pf-text (rp:chfmt c) (list (+ x0 (* fac (- c st))) (+ y0 (* (- (+ lim 2.5)) vs))) (* 0.6 th) (* 0.5 pi))
+    (setq c (+ c iv)))
+  (rp:ltext (strcat "SUPERELEVATION DIAGRAM  -  " (rp:xv "NAME" data) "   |   blue = left edge, red = right edge   |   1 % = "
+                    (rtos (/ vs fac) 2 2) " m")
+            (list x0 (+ y0 (* (+ lim 4.0) vs))) (* 1.2 th) "ROAD-PROFILE-TEXT")
+  (princ "\n  Superelevation diagram drawn."))
+
+(defun c:ROADSUPER (/ sel e obj data sp k v em nc spd pt)
+  (rp:start) (rp:space) (rp:world) (rp:layers)
+  (if (setq sel (rp:pick-road "\nSelect the road centre line (layer ROAD-CL): "))
+    (progn
+      (setq e (car sel) obj (vlax-ename->vla-object e) data (rp:xget e)
+            sp (vlax-ldata-get obj "ROADPRO_SUPER"))
+      (rp:se-print e)
+      (initget "Settings Table Diagram Off")
+      (setq k (getkword (strcat "\nSuperelevation [Settings/Table/Diagram/Off] <" (if sp "Table" "Settings") ">: ")))
+      (if (null k) (setq k (if sp "Table" "Settings")))
+      (cond
+        ((= k "Settings")
+         (setq em  (if sp (car sp) 6.0)
+               nc  (if sp (cadr sp) (rp:num "xcf"))
+               spd (if sp (caddr sp) (rp:prof-speed data)))
+         (initget 6)
+         (if (setq v (getreal (strcat "\nMaximum superelevation emax (%) <" (rtos em 2 1) ">: "))) (setq em v))
+         (initget 6)
+         (if (setq v (getreal (strcat "\nNormal crossfall on straights (%) <" (rtos nc 2 1) ">: "))) (setq nc v))
+         (initget 6)
+         (if (setq v (getint (strcat "\nDesign speed (km/h) <" (itoa spd) ">: "))) (setq spd v))
+         (cond
+           ((or (< em 2.0) (> em 12.0)) (alert "emax must be between 2 % and 12 % (6 % or 8 % is usual)."))
+           ((>= nc em) (alert "The normal crossfall must be smaller than emax."))
+           (T
+            (vlax-ldata-put obj "ROADPRO_SUPER" (list (float em) (float nc) spd))
+            (rp:se-print e)
+            (princ "\n  Saved. RDX sections now tilt on the bends; RDR shows the superelevation table."))))
+        ((= k "Table") (rp:se-print e))
+        ((= k "Diagram")
+         (if (null sp)
+           (princ "\n  Set the superelevation first (RDSE, Settings).")
+           (if (setq pt (getpoint "\nPick the start of the 0 % line of the diagram: "))
+             (rp:se-diagram e (rp:p2 pt)))))
+        ((= k "Off")
+         (vlax-ldata-delete obj "ROADPRO_SUPER")
+         (princ "\n  Superelevation removed : normal crossfall everywhere.")))))
+  (rp:finish))
+
+(defun c:RDSE () (c:ROADSUPER))
 
 (defun c:ROADPRORESET ()
   (initget "Yes No")
