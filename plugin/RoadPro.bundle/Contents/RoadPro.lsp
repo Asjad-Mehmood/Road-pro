@@ -3501,12 +3501,10 @@
   (setq edge (rp:mkpl (mapcar '(lambda (p) (list p 0.0)) wp) "ROAD-EDGE" elev nil))
   ;; widening surface
   (setq bnd (rp:poly (append wp (reverse (cdr (reverse (cdr (reverse ep)))))) "ROAD-SURFACE" elev)
-        h   (rp:newhatch "SOLID" nil elev))
+        h   (rp:surf-new cl elev))   ; v3.7.1 : same pattern as the road surface
   (vla-put-Layer h "ROAD-SURFACE")
   (vla-AppendOuterLoop h (rp:objarr (list bnd)))
-  (vla-Evaluate h)
-  (vl-catch-all-apply 'vla-put-EntityTransparency (list h "50"))
-  (rp:surf-color h)
+  (rp:surf-match h cl)
   (setq area (vla-get-Area h))
   (vla-Delete bnd)
   (vl-catch-all-apply 'rp:toback (list (list h)))
@@ -4010,11 +4008,10 @@
         (if (> (car g) 0)
           (progn
             (setq bnd (rp:poly (append newp oldp) "ROAD-SURFACE" elev)
-                  h   (rp:newhatch "SOLID" nil elev))
+                  h   (rp:surf-new cl elev))   ; v3.7.1 : same pattern as the road surface
             (vla-put-Layer h "ROAD-SURFACE")
             (vla-AppendOuterLoop h (rp:objarr (list bnd)))
-            (vla-Evaluate h)
-            (vl-catch-all-apply 'vla-put-EntityTransparency (list h "50"))
+            (rp:surf-match h cl)
             (setq addA (+ addA (vla-get-Area h)))
             (vla-Delete bnd))
           (setq cutA (+ cutA (rp:wipe (append newp oldp) elev)))))))
@@ -8569,6 +8566,36 @@
   (if (member (cdr (assoc "ptype" s)) '("1" "2")) T nil))
 
 ;; light concrete colour on a surface hatch of a concrete road
+;; v3.7.1 : the road's own surface hatch (ROADPRO_SURF), or nil when it has none
+(defun rp:surf-src (obj / hd e)
+  (if (and (setq hd (car (vlax-ldata-get obj "ROADPRO_SURF")))
+           (setq e (handent hd)) (entget e))
+    (vlax-ename->vla-object e)))
+
+;; v3.7.1 : new surface hatch for an added piece (widening, taper) with the same
+;; pattern as the road's surface. SOLID when the road has no surface hatch
+(defun rp:surf-new (obj elev / src pat)
+  (setq src (rp:surf-src obj)
+        pat (if src (vl-catch-all-apply 'vla-get-PatternName (list src))))
+  (rp:newhatch (if (and pat (not (vl-catch-all-error-p pat)) (/= pat "")) pat "SOLID") nil elev))
+
+;; v3.7.1 : scale, angle, colour and transparency from the road's surface hatch;
+;; without one, the old look (half transparent, concrete colour)
+(defun rp:surf-match (h obj / src)
+  (if (setq src (rp:surf-src obj))
+    (progn
+      (if (/= (vla-get-PatternName h) "SOLID")
+        (progn
+          (vl-catch-all-apply 'vla-put-PatternScale (list h (vla-get-PatternScale src)))
+          (vl-catch-all-apply 'vla-put-PatternAngle (list h (vla-get-PatternAngle src)))))
+      (vl-catch-all-apply 'vla-put-TrueColor (list h (vla-get-TrueColor src)))
+      (vla-Evaluate h)
+      (vl-catch-all-apply 'vla-put-EntityTransparency (list h (vla-get-EntityTransparency src))))
+    (progn
+      (vla-Evaluate h)
+      (vl-catch-all-apply 'vla-put-EntityTransparency (list h "50"))
+      (rp:surf-color h))))
+
 (defun rp:surf-color (h / c)
   (if (and h *rp:conc*)
     (progn

@@ -295,6 +295,62 @@ def test_widen_guard():
           "an error on the left side is caught and the right side still runs")
 
 
+class Hatch:
+    def __init__(self, pat, scale=1.0, angle=0.0, color="ByLayer", transp="ByLayer"):
+        self.pat, self.scale, self.angle, self.color, self.transp = pat, scale, angle, color, transp
+        self.evaluated = False
+
+
+def hatch_env(L, src):
+    made = []
+    L.vars[Sym("*rp:spc*")] = "MS"
+    L.vars[Sym("achatchpatterntypepredefined")] = 1
+    L.vars[Sym("*rp:conc*")] = NIL
+
+    def add(spc, typ, pat, asc):
+        h = Hatch(pat)
+        made.append(h)
+        return h
+
+    g = {"patternname": "pat", "patternscale": "scale", "patternangle": "angle",
+         "truecolor": "color", "entitytransparency": "transp"}
+    for k, a in g.items():
+        L.env[Sym("vla-get-" + k)] = (lambda a: lambda h: getattr(h, a))(a)
+        L.env[Sym("vla-put-" + k)] = (lambda a: lambda h, v: setattr(h, a, v))(a)
+    L.env[Sym("vla-addhatch")] = add
+    L.env[Sym("vla-put-elevation")] = lambda h, e: NIL
+    L.env[Sym("vla-evaluate")] = lambda h: setattr(h, "evaluated", True)
+    L.env[Sym("vlax-ldata-get")] = lambda o, k: (["2A"] if src else NIL) if k == "ROADPRO_SURF" else NIL
+    L.env[Sym("handent")] = lambda hd: src if src else NIL
+    L.env[Sym("entget")] = lambda e: [1]
+    L.env[Sym("vlax-ename->vla-object")] = lambda e: e
+    return made
+
+
+def test_widen_hatch():
+    print("\n== Widening and taper hatch match the road surface (rp:surf-new + rp:surf-match)")
+    for src in (Hatch("AR-SAND", 0.05, 0.5, "RGB 200,200,195", "50"), Hatch("SOLID", 1.0, 0.0, "ByLayer", "50")):
+        L, _ = fresh()
+        hatch_env(L, src)
+        h = L.call("rp:surf-new", "ROAD", 0.0)
+        L.call("rp:surf-match", h, "ROAD")
+        same = (h.pat, h.color, h.transp) == (src.pat, src.color, src.transp)
+        if src.pat != "SOLID":
+            same = same and (h.scale, h.angle) == (src.scale, src.angle)
+        check(same and h.evaluated, f"road hatched {src.pat}: the new piece is {h.pat}, scale {h.scale}, colour {h.color}, transparency {h.transp}")
+    L, _ = fresh()
+    hatch_env(L, None)
+    h = L.call("rp:surf-new", "ROAD", 0.0)
+    L.call("rp:surf-match", h, "ROAD")
+    check(h.pat == "SOLID" and h.transp == "50", "road without a surface hatch: SOLID, half transparent (as before)")
+    src = open(LSP, encoding="utf-8").read()
+    for fn in ("rp:widen-side", "rp:taper-rebuild"):
+        body = src[src.find("(defun " + fn):]
+        body = body[:body.find("\n(defun ", 10)]
+        check("(rp:surf-new cl elev)" in body and "(rp:surf-match h cl)" in body and '(rp:newhatch "SOLID"' not in body,
+              f"{fn} uses the road's own pattern")
+
+
 def test_arity():
     print("\n== Every call to a RoadPro function has the right number of arguments")
     from minilisp import parse, tokenize, Lambda
@@ -332,6 +388,7 @@ if __name__ == "__main__":
     test_arrows_clear()
     test_marking_rules()
     test_widen_guard()
+    test_widen_hatch()
     test_arity()
     print(f"\n{PASSES} passed, {len(FAILS)} failed")
     for f in FAILS:

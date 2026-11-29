@@ -37,6 +37,10 @@ WHAT IS NEW IN 3.7.1  -  AutoCAD plugin v3.7.1
     out, the new lane behind everything) and the command line says what went
     wrong on which side.
   - The new lane goes behind the barricades, strips and markings at once.
+  - The new lane (and a road taper, RDT) is hatched like the road itself:
+    same pattern, scale, angle, colour and transparency as the road's
+    surface hatch. It was always plain grey SOLID before, so on a road with
+    a pattern the widening looked unhatched.
   - Barricades: when none of the road's own units are found on the widened
     side (a road edited in an older version), the units on its own barricade
     line are moved - never those of a road further out.
