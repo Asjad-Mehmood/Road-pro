@@ -1514,6 +1514,24 @@
 
 ;; Lane direction arrow marking (5 m long), pointing in direction ang
 ;; Straight arrow S3 (HDS Fig 19.2.1.5) : 5.0 m long up to 60 km/h, 7.5 m above
+;; v3.7.1 : remove lane arrows (outline and fill, about one arrow long) within r of point c
+(defun rp:arrows-clear (c r fac / ss i o mn mx bb m d)
+  (if (setq ss (ssget "_X" '((8 . "ROAD-MARKING,ROAD-MARKING-FILL"))))
+    (progn
+      (setq i 0)
+      (repeat (sslength ss)
+        (setq o (vlax-ename->vla-object (ssname ss i)) i (1+ i)
+              bb (vl-catch-all-apply 'vla-GetBoundingBox (list o 'mn 'mx)))
+        (if (not (vl-catch-all-error-p bb))
+          (progn
+            (setq mn (vlax-safearray->list mn) mx (vlax-safearray->list mx)
+                  m  (list (* 0.5 (+ (car mn) (car mx))) (* 0.5 (+ (cadr mn) (cadr mx))))
+                  d  (distance (list (car mn) (cadr mn)) (list (car mx) (cadr mx))))
+            ;; an arrow is about 5 m long (scaled), much shorter than an edge line and
+            ;; longer than a lane-line dash
+            (if (and (< (distance m (list (car c) (cadr c))) r) (> d (* 3.5 fac)) (< d (* 6.5 fac)))
+              (vl-catch-all-apply 'vla-Delete (list o)))))))))
+
 (defun rp:arrow (c ang k elev / l h)
   (setq l (* 0.5 (if (and *rp:arrl* (> *rp:arrl* 0.0)) *rp:arrl* 5.0))
         h (- l 2.05))
@@ -4494,10 +4512,12 @@
 
 ;; Radius mark at the middle of a kerb-return arc
 (defun rp:jrmark (arc ip rr fac th elev / mid u pt pm tx)
+  ;; v3.7.1 : on the outside of the kerb (away from the road), past the barricades, so the
+  ;; label never sits on the give-way triangles, arrows or lines of the lane
   (setq mid (nth (/ (length arc) 2) arc)
-        u   (rp:unitv (list (- (car mid) (car ip)) (- (cadr mid) (cadr ip))))
-        pm  (rp:pt+ mid u (* 1.2 fac))
-        pt  (rp:pt+ mid u (+ (* 1.2 fac) (* 1.4 th))))
+        u   (rp:unitv (list (- (car ip) (car mid)) (- (cadr ip) (cadr mid))))
+        pm  (rp:pt+ mid u (* 2.5 fac))
+        pt  (rp:pt+ mid u (+ (* 2.5 fac) (* 1.4 th))))
   (rp:mkwpl (list (list pm 0.0 0.0) (list (rp:towards mid pm (* 0.5 th)) (* 0.25 th) 0.0) (list mid 0.0 0.0))
             "ROAD-JUNCTION" elev)
   (setq tx (rp:text (strcat "R=" (rtos (/ rr fac) 2 2)) pt (* 0.8 th) "ROAD-JUNCTION" elev)))
@@ -7942,7 +7962,7 @@
                      lanes spir trav ped mark sgn spd idx std Rci O legs lg n i cr cn corners paths gaps bgl ss sa sb
                      sg st bo bd bgb bwb hwl u nv x0 xe w0 wn xc avail p wd k pts bnd c1 c2 h surfs isl jty add
                      path sd mt rbid lext kp li lj drw ch rows nsg a0 dm jrem key v x mk0 We fE fX yi yi2 yc xt
-                     jh s0 bad legs2 chords te q1 q2)
+                     jh s0 bad legs2 chords te q1 q2 ys)
   (setq mdata (rp:xget me)
         fac   (atof (rp:xv "FAC" mdata)))
   (if (<= fac 0.0) (setq fac 1.0))
@@ -8180,12 +8200,18 @@
              (progn
                (setq yi  (if (> (- xe x0) (* 2.0 fac)) (rp:rb-yisl x0 fE hwl We x0 xe w0 wn fac) 0.0)
                      yi2 (if (> (- xe x0) (* 2.0 fac)) (rp:rb-yisl (min xt xe) fE hwl We x0 xe w0 wn fac) 0.0)
-                     yc  (rp:rb-ycurb xt fE hwl))
+                     ;; v3.7.1 : the kerb where it is narrowest along the triangle (base to apex),
+                     ;; less 0.5 m and half a triangle - they used to stand on the kerb / barricades
+                     yc  (- (min (rp:rb-ycurb xt fE hwl) (rp:rb-ycurb (+ R (* 1.5 fac)) fE hwl)
+                                 (rp:rb-ycurb (+ R (* 5.25 fac)) fE hwl))
+                            (* 0.5 fac) (* 0.625 fac))
+                     yi2 (+ yi2 (* 0.3 fac) (* 0.625 fac)))
                (rp:rb-yield O u R (cadr fE) yi elev fac)
-               (foreach y (if (= lanes 2)
-                            (list (+ yi2 (* 0.25 (- yc yi2))) (+ yi2 (* 0.75 (- yc yi2))))
-                            (list (* 0.5 (+ yi2 yc))))
-                 (rp:rb-tri O u (+ R (* 1.5 fac)) y elev fac))))
+               (if (> yc yi2)
+                 (foreach y (if (and (= lanes 2) (>= (- yc yi2) (* 3.0 fac)))
+                              (list (+ yi2 (* 0.25 (- yc yi2))) (+ yi2 (* 0.75 (- yc yi2))))
+                              (list (* 0.5 (+ yi2 yc))))
+                   (rp:rb-tri O u (+ R (* 1.5 fac)) y elev fac)))))
            (setq i (1+ i)))
          (if (= lanes 2)
            (if spir
@@ -8204,10 +8230,13 @@
            (if (and cr (< xt (- (nth 8 lg) (* 4.0 fac))))
              (progn
                (setq fE (car cr) yc (rp:rb-ycurb xt fE hwl) yi (* 0.15 fac))
-               (foreach y (if (= lanes 2)
-                            (list (+ yi (* 0.25 (- yc yi))) (+ yi (* 0.75 (- yc yi))))
-                            (list (* 0.5 (+ yi yc))))
-                 (rp:arrow (rp:rb-lp O u nv xt y) (angle '(0.0 0.0) (rp:v* u -1.0)) fac elev))))
+               ;; v3.7.1 : two arrows only where two lanes fit (6 m), and the road's own lane
+               ;; arrows near them are removed - they used to stack up in one lane
+               (setq ys (if (and (= lanes 2) (>= (- yc yi) (* 6.0 fac)))
+                          (list (+ yi (* 0.25 (- yc yi))) (+ yi (* 0.75 (- yc yi))))
+                          (list (* 0.5 (+ yi yc)))))
+               (foreach y ys (rp:arrows-clear (rp:rb-lp O u nv xt y) (* 6.0 fac) fac))
+               (foreach y ys (rp:arrow (rp:rb-lp O u nv xt y) (angle '(0.0 0.0) (rp:v* u -1.0)) fac elev))))
            (setq i (1+ i)))))
      ;; 10. signs : GIVE WAY and ROUNDABOUT AHEAD on every approach (right side)
      (if sgn

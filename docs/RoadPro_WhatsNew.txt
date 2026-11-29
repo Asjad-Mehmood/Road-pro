@@ -41,6 +41,15 @@ WHAT IS NEW IN 3.7.1  -  AutoCAD plugin v3.7.1
     side (a road edited in an older version), the units on its own barricade
     line are moved - never those of a road further out.
 
+  FIX: roundabout markings (RDRB / RDJ roundabout)
+  - Entry lane arrows: two only where two lanes fit, and the road's own lane
+    arrows at that place are removed - they used to stack up in one lane.
+  - Give-way triangles stand inside the lane, 0.5 m clear of the kerb along
+    their whole length - they used to sit on the kerb and the barricades of
+    the entry corner.
+  - Corner radius labels (R=..) go outside the kerb, past the barricades,
+    instead of on the lane under the triangles and arrows (junctions too).
+
 WHAT IS NEW IN 3.7.0  -  AutoCAD plugin v3.7
 
   EASIER TO USE
