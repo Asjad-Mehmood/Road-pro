@@ -13,6 +13,25 @@ INSTALL
   Version numbers: RoadPro 3.6.3 is the release (setup + RoadPro Hub).
   The AutoCAD plugin inside keeps its own number: v3.6.1.
 
+NEXT RELEASE  -  AutoCAD plugin v3.7 : ROAD PROFILE AND LEVELS
+  New command RDPF (ROADPROFILE) - select a road, then:
+  - Pvi    : type the PVIs (chainage, level, vertical curve length).
+  - File   : read them from a CSV / TXT file, one per line:
+             chainage, level, curve length   (e.g.  0+120, 102.350, 80).
+             Headings and other lines are skipped; ; tab or spaces also work.
+  - Ground : the existing ground along the centre line (file or typed).
+  - Draw   : longitudinal profile - design line, ground line, grades,
+             PVI and vertical curve data (L, K, crest / sag, BVC / EVC) and
+             a band with design level, ground level, cut / fill, chainage.
+  - 3D     : a 3D polyline of the centre line at design level.
+  - List / Clear.
+  Checks: overlapping vertical curves, grades over 8 %, grade changes
+  without a curve, and K below the minimum for the road speed (AASHTO).
+  The profile is used by RDX (true levels, CL design / ground level and
+  cut / fill in every section), RDR (profile rows; a LEVELS sheet in the
+  Excel file with CL and edge levels) and RDLX / RDLXI (LandXML profile).
+  It stays on the road through RDB, RDC, RDER and live updates.
+
 NEXT RELEASE (3.6.4)  -  AutoCAD plugin v3.6.2
   - Lane widening (RDW) and road taper (RDT) moved the barricades of ANOTHER
     road too when it was close on the same side (a parallel or service road).

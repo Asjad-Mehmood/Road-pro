@@ -1,6 +1,6 @@
 ;;;============================================================================
 ;;;  RoadPro.lsp  -  Professional Road Builder for AutoCAD
-;;;  Version : 3.6.2                                 Date : 29-Nov-2026
+;;;  Version : 3.7                                   Date : 29-Nov-2026
 ;;;  Developed by https://www.surveyxdigital.com/
 ;;;  Chainage inputs accept plain metres (100) or chainage format (0+100).
 ;;;  RDW / RDT with Both sides : left and right can use different chainages
@@ -102,6 +102,15 @@
 ;;;         line that is already a road centre line is refused; a rebuild
 ;;;         that draws nothing says so; LandXML export time fixed; numbers
 ;;;         look the same whatever DIMZIN is; uninstall cleans the paths.
+;;;  v3.7 : ROAD PROFILE AND LEVELS (RDPF) - design profile of PVIs with
+;;;         parabolic vertical curves (typed, or read from a CSV / TXT
+;;;         file) and the existing ground along the centre line; checks of
+;;;         overlapping curves, steep grades and minimum K for the speed;
+;;;         longitudinal profile drawing with grades, curve data and a
+;;;         level / cut-fill band; 3D centre line at design level; true
+;;;         levels in the cross sections (RDX); levels in the report and
+;;;         Excel file (RDR); profile in LandXML export and import. The
+;;;         profile stays on the road through every rebuild.
 ;;;  v3.6 : CLEAN TIE-IN - side roads now start where the kerb returns end;
 ;;;         ONE mouth surface hatch joins the main road hatch (no overlap,
 ;;;         no black wedges); shoulder bands and barricades are cut at the
@@ -173,7 +182,7 @@
 ;;;============================================================================
 (vl-load-com)
 
-(setq *rp:ver* "3.6.2")
+(setq *rp:ver* "3.7")
 
 (setq *rp:defaults*
   '(("rname"  . "ROAD-01") ("width"  . "7.30")  ("radius" . "10.0")  ("rref"   . "0")
@@ -240,7 +249,7 @@
 (setq *rp:dcl*
  (list
   "roadpro : dialog {"
-  "  label = \"ROAD PRO  -  Road Builder for AutoCAD / Civil 3D  v3.6.2\";"
+  "  label = \"ROAD PRO  -  Road Builder for AutoCAD / Civil 3D  v3.7\";"
   "  : row {"
   "    : boxed_column {"
   "      label = \"Road Geometry\";"
@@ -1673,6 +1682,13 @@
       (rp:csv f '("Point" "Chainage" "CL Easting" "CL Northing" "Left Edge Easting"
                   "Left Edge Northing" "Right Edge Easting" "Right Edge Northing"))
       (foreach r srows (rp:csv f r))
+      ;; v3.7 : extra sections (levels)
+      (foreach x *rp:csv-extra*
+        (rp:csv f '(""))
+        (rp:csv f (list (car x)))
+        (rp:csv f (cadr x))
+        (foreach r (caddr x) (rp:csv f r)))
+      (setq *rp:csv-extra* nil)
       (close f)
       path)
     (progn (princ (strcat "\nCould not write " path " - is it open in Excel?")) nil)))
@@ -1759,7 +1775,7 @@
 (defun rp:report-make (e full / data fac w hw obj len closed st iv curves tsum rin rc
                          bl br bc be nr nw ns rows ctab ccsv srows pts mp i k d p pl pr
                          name path pt th lbl strs sl cl secs sect secc a q
-                         sched sgrows cnt schd wid wrows wsto wtot tr ttot jr mq mrows)
+                         sched sgrows cnt schd wid wrows wsto wtot tr ttot jr mq mrows lv)
   (setq data (rp:xget e)
         fac  (atof (rp:xv "FAC" data)))
   (if (<= fac 0.0) (setq fac 1.0))
@@ -2007,6 +2023,13 @@
                                               (if (nth 9 r) (nth 9 r) "-")))
                            sched)
                    (list (list "-" "No sign schedule" "" "" "" "" "" ""))))
+      ;; ---- v3.7 : vertical alignment and levels ----
+      (setq rows (append rows (rp:prof-report-rows e))
+            *rp:csv-extra* (if (setq lv (rp:prof-rows e))
+                             (list (list "LEVELS (m)"
+                                         '("Chainage" "CL design level" "Ground level" "Cut (+) / Fill (-)"
+                                           "Left edge level" "Right edge level")
+                                         lv))))
       ;; ---- Excel (CSV) ----
       (setq path (rp:write-csv
                    (strcat (getvar "DWGPREFIX")
@@ -2612,7 +2635,8 @@
   (rp:xmtext (strcat "{\\L" title "}") (list 0.0 (- d1 (* 1.3 fac))) (* 1.6 th))
   (rp:xmtext (strcat (if (/= note "") (strcat note "\\P") "")
                      "Looking towards increasing chainage  |  1 unit = 1 "
-                     (if (= fac 1.0) "m" "mm") "  |  True scale  |  Levels relative to CL finished level")
+                     (if (= fac 1.0) "m" "mm") "  |  True scale  |  "
+                     (if *rp:xz0* "Finished levels from the road profile (m)" "Levels relative to CL finished level"))
              (list 0.0 (- d1 (* 1.3 fac) (* 2.8 th))) (* 0.9 th))
   (setq *rp:xtier* nil)
   (princ))
@@ -2678,7 +2702,10 @@
     (if (or (null prev) (> (- x prev) (* 1.3 th)))
       (progn
         (rp:xvtext (rp:sgn3 (/ x fac)) (list x (- y0 (* 0.5 rh))) (* 0.7 th))
-        (rp:xvtext (rp:sgn3 (/ (rp:ys x) fac)) (list x (- y0 (* 1.5 rh))) (* 0.7 th))
+        (rp:xvtext (if *rp:xz0*
+                     (rtos (+ *rp:xz0* (/ (rp:ys x) fac)) 2 3)       ; v3.7 : true level from the profile
+                     (rp:sgn3 (/ (rp:ys x) fac)))
+                   (list x (- y0 (* 1.5 rh))) (* 0.7 th))
         (rp:xline (list x y0) (list x (- y0 (* 0.12 rh))) "ROAD-XSEC-THIN")
         (setq prev x))))
   (- y0 rh rh))
@@ -2702,7 +2729,8 @@
 ;; mode "0" typical / "1" one chainage / "2" every interval
 (defun rp:xsec-run (e mode / data fac obj len st hw bl br bc bgap bwid two spd nm curves strs
                        pt ch d dl k iv n vg tt top dx dy lx th)
-  (setq data (rp:xget e)
+  (setq *rp:xz0* nil
+        data (rp:xget e)
         fac  (atof (rp:xv "FAC" data)))
   (if (<= fac 0.0) (setq fac 1.0))
   (setq obj      (vlax-ename->vla-object e)
@@ -2737,7 +2765,7 @@
        (if (setq pt (getpoint "\nPick point for the section centre line (finished road level): "))
          (rp:xsection pt hw bgap bwid bl br bc fac two spd
                       (strcat "CROSS SECTION AT CH " (rp:chfmt ch) "  -  " nm)
-                      (rp:xnote d curves strs fac)))))
+                      (rp:xnote2 e d curves strs fac st)))))
     ((= mode "2")
      (setq iv (* fac (rp:num "xint"))
            dl (list 0.0)
@@ -2764,7 +2792,7 @@
            (rp:xsection (list (+ (car pt) (* (rem n 3) dx) lx) (- (cadr pt) top (* (/ n 3) dy)))
                         hw bgap bwid bl br bc fac two spd
                         (strcat "SECTION AT CH " (rp:chfmt (+ st (/ dd fac))))
-                        (rp:xnote dd curves strs fac))
+                        (rp:xnote2 e dd curves strs fac st))
            (setq n (1+ n)))
          (princ (strcat "\n  " (itoa n) " cross sections drawn.")))))
     (T
@@ -2772,8 +2800,13 @@
        (rp:xsection pt hw bgap bwid bl br bc fac two spd
                     (strcat "TYPICAL CROSS SECTION  -  " nm) ""))))
   (if *rp:hatches* (rp:toback *rp:hatches*))
-  (setq *rp:cset* nil *rp:xc* nil)
+  (setq *rp:cset* nil *rp:xc* nil *rp:xz0* nil)
   (princ))
+
+;; v3.7 : section note with the CL design / ground level (sets *rp:xz0*)
+(defun rp:xnote2 (e d curves strs fac st / a b)
+  (setq a (rp:xnote d curves strs fac) b (rp:prof-note e (+ st (/ d fac))))
+  (cond ((= b "") a) ((= a "") b) (T (strcat a "   |   " b))))
 
 ;;----------------------------------------------------------------------------
 ;;  LANE WIDENING
@@ -5871,9 +5904,66 @@
                                   "\" staStart=\"" (rtos (+ st (/ d0 fac)) 2 4) "\"><Start>" (rp:lx-pt p0 fac)
                                   "</Start><Center>" (rp:lx-pt ctr fac) "</Center><End>" (rp:lx-pt p1 fac) "</End></Curve>") f))))
         (setq i (1+ i)))
-      (foreach l '("      </CoordGeom>" "    </Alignment>" "  </Alignments>" "</LandXML>") (write-line l f))
+      (write-line "      </CoordGeom>" f)
+      ;; v3.7 : the road profile (PVIs and parabolic vertical curves) and the ground
+      (foreach l (rp:lx-profile e nm) (write-line l f))
+      (foreach l '("    </Alignment>" "  </Alignments>" "</LandXML>") (write-line l f))
       (close f)
       path)))
+
+;; v3.7 : LandXML <Profile> lines of road e (nil when it has no profile)
+(defun rp:lx-profile (e nm / pv gl out)
+  (setq pv (if (rp:xget e) (rp:prof-get e)) gl (if (rp:xget e) (rp:gnd-get e)))
+  (if (or (cdr pv) (cdr gl))
+    (progn
+      (setq out (list (strcat "      <Profile name=\"" (rp:xml-esc nm) "\">")))
+      (if (cdr gl)
+        (setq out (append out
+                          (list (strcat "        <ProfSurf name=\"Existing ground\"><PntList2D>"
+                                        (rp:join (mapcar '(lambda (p) (strcat (rtos (car p) 2 4) " " (rtos (cadr p) 2 4))) gl) " ")
+                                        "</PntList2D></ProfSurf>")))))
+      (if (cdr pv)
+        (setq out (append out
+                          (list (strcat "        <ProfAlign name=\"" (rp:xml-esc nm) " design\">"))
+                          (mapcar '(lambda (p)
+                                     (if (> (caddr p) 0.0)
+                                       (strcat "          <ParaCurve length=\"" (rtos (caddr p) 2 4) "\">"
+                                               (rtos (car p) 2 4) " " (rtos (cadr p) 2 4) "</ParaCurve>")
+                                       (strcat "          <PVI>" (rtos (car p) 2 4) " " (rtos (cadr p) 2 4) "</PVI>")))
+                                  pv)
+                          (list "        </ProfAlign>"))))
+      (append out (list "      </Profile>")))))
+
+;; v3.7 : read the first <ProfAlign> (and <ProfSurf>) of an alignment
+;; -> (pvis ground) in metres
+(defun rp:lx-read-profile (al / pa ps i j k tg el l v pv gl)
+  (if (setq pa (rp:xml-child al "ProfAlign"))
+    (progn
+      (setq i 0)
+      (while (setq el (rp:lx-pel pa i))
+        (setq tg (car el) i (caddr el)
+              l  (substr pa (1+ (cadr el)) (- (caddr el) (cadr el)))
+              k  (vl-string-search ">" l)
+              v  (rp:xml-nums (substr l (+ k 2) (- (vl-string-search "</" l) k 1))))
+        (if (cadr v)
+          (setq pv (cons (list (car v) (cadr v)
+                               (if (member tg '("ParaCurve" "CircCurve"))
+                                 (atof (if (rp:xml-attr l "length") (rp:xml-attr l "length") "0"))
+                                 0.0))
+                         pv))))))
+  (if (and (setq ps (rp:xml-child al "ProfSurf")) (setq ps (rp:xml-child ps "PntList2D")))
+    (progn
+      (setq v (rp:xml-nums ps))
+      (while (cadr v) (setq gl (cons (list (car v) (cadr v)) gl) v (cddr v)))))
+  (list (reverse pv) (reverse gl)))
+
+;; next PVI / ParaCurve / CircCurve element of a ProfAlign from position p : (tag start end)
+(defun rp:lx-pel (g p / best i j)
+  (foreach tg '("PVI" "ParaCurve" "CircCurve")
+    (if (and (setq i (vl-string-search (strcat "<" tg) g p)) (or (null best) (< i (car best))))
+      (setq best (list i tg))))
+  (if (and best (setq j (vl-string-search (strcat "</" (cadr best) ">") g (car best))))
+    (list (cadr best) (car best) (+ j (strlen (cadr best)) 3))))
 
 ;; ---- tiny XML helpers (enough for LandXML alignments) ----
 (defun rp:xml-unesc (s)
@@ -5913,7 +6003,7 @@
       (list tag i (+ j (strlen tag) 3)))))
 
 ;; Read all alignments of a LandXML file as polylines. Returns ((ename name sta) ...)
-(defun rp:lx-import (path / f s l fac a i j al nm sta g p el tg pts bul st en c rot a0 a1 sw warn out lay o)
+(defun rp:lx-import (path / f s l fac a i j al nm sta g p el tg pts bul st en c rot a0 a1 sw warn out lay o v)
   (setq fac (if (= (rp:val "units") "1") 1000.0 1.0) s "")
   (if (setq f (open path "r"))
     (progn
@@ -5964,6 +6054,12 @@
         (if (cdr pts)
           (progn
             (setq o (rp:mkpl (mapcar 'list (reverse pts) (reverse bul)) "ROAD-LANDXML" 0.0 nil))
+            ;; v3.7 : its profile and ground go with the line, the road built on it takes them over
+            (setq v (rp:lx-read-profile al))
+            (if (cdr (car v))
+              (progn (vlax-ldata-put o "RPLXPROF" (car v))
+                     (setq warn (cons (strcat nm ": profile with " (itoa (length (car v))) " PVIs read") warn))))
+            (if (cdr (cadr v)) (vlax-ldata-put o "RPLXGND" (cadr v)))
             (setq out (cons (list (vlax-vla-object->ename o) nm sta) out))))))
     (setq warn (cons (strcat "cannot open " path) warn)))
   (foreach w (reverse warn) (princ (strcat "\n  LandXML: " w)))
@@ -6043,7 +6139,7 @@
 
 (defun rp:keep-layer-p (en / ly)
   (setq ly (strcase (cdr (assoc 8 (entget en)))))
-  (or (= ly "ROAD-REPORT") (wcmatch ly "ROAD-XSEC*") (and (= ly "ROAD-CL") (rp:xget en))))
+  (or (= ly "ROAD-REPORT") (wcmatch ly "ROAD-XSEC*,ROAD-PROFILE*") (and (= ly "ROAD-CL") (rp:xget en))))
 
 ;; Objects of road e (not its CL, not report tables / sections, not other CLs)
 (defun rp:road-objects (e / obj hs en out data fac hw dmax ss i p q ly bb mn mx)
@@ -8362,6 +8458,7 @@
   (setq obj (vlax-ename->vla-object e))
   (foreach k (vlax-ldata-list obj)
     (if (and (wcmatch (strcase (car k)) "ROADPRO_*")
+             (not (member (strcase (car k)) '("ROADPRO_PROFILE" "ROADPRO_GROUND")))   ; v3.7 : levels stay
              (or (not keepset) (/= (strcase (car k)) "ROADPRO_SET")))
       (vlax-ldata-delete obj (car k)))))
 
@@ -8490,7 +8587,8 @@
   (if cp
     (progn
       (foreach k (vlax-ldata-list obj)
-        (if (and (wcmatch (strcase (car k)) "ROADPRO_*,RPJHEAD") (/= (strcase (car k)) "ROADPRO_SET"))
+        (if (and (wcmatch (strcase (car k)) "ROADPRO_*,RPJHEAD")
+                 (not (member (strcase (car k)) '("ROADPRO_SET" "ROADPRO_PROFILE" "ROADPRO_GROUND"))))
           (vlax-ldata-delete obj (car k))))
       (vlax-ldata-put obj "ROADPRO_ALL" (list h))
       (vlax-ldata-put obj "ROADPRO_OPSV" 1)
@@ -8510,6 +8608,13 @@
   (setq obj (vlax-ename->vla-object cl))
   (vlax-ldata-put obj "ROADPRO_OPSV" 1)
   (vlax-ldata-put obj "ROADPRO_OWNER" (vla-get-Handle obj))   ; v3.6.2 : finds copied centre lines
+  ;; v3.7 : profile / ground imported from LandXML with this line
+  (if (and (vlax-ldata-get obj "RPLXPROF") (not (vlax-ldata-get obj "ROADPRO_PROFILE")))
+    (progn
+      (vlax-ldata-put obj "ROADPRO_PROFILE" (rp:prof-norm (vlax-ldata-get obj "RPLXPROF")))
+      (princ "\n  The LandXML profile of this alignment is now the road profile (RDPF to see it).")))
+  (if (and (vlax-ldata-get obj "RPLXGND") (not (vlax-ldata-get obj "ROADPRO_GROUND")))
+    (vlax-ldata-put obj "ROADPRO_GROUND" (vlax-ldata-get obj "RPLXGND")))
   (rp:geom-store cl)
   (rp:live-attach cl))
 
@@ -8954,6 +9059,7 @@
    ("RDRAD"   "ROADRADIUS"      "Radius, TC / CT and curve data on plan")
    ("RDSEC"   "ROADSECTIONS"    "Straight sections S1, S2 ... on plan")
    ("RDX"     "ROADXSEC"        "Cross sections to corridor limit, pro dimensions + level table")
+   ("RDPF"    "ROADPROFILE"     "Road profile : levels, vertical curves, long section, 3D line")
    ("RDW"     "ROADWIDEN"       "Lane widening")
    ("RDT"     "ROADTAPER"       "Road taper (wider / narrower)")
    ("RDJ"     "ROADJUNCTION"    "Junction : kerb returns, Saudi standard, or roundabout")
@@ -8987,7 +9093,7 @@
           (foreach c *rp:cmds*
             (vla-AddMenuItem pm k (strcat (caddr c) "   (" (car c) ")") (strcat (chr 3) (chr 3) "_" (car c) " "))
             (setq k (1+ k))
-            (if (member (car c) '("RDX" "RDRB" "RDPV" "RDLIVE" "RDLXI"))
+            (if (member (car c) '("RDPF" "RDRB" "RDPV" "RDLIVE" "RDLXI"))
               (progn (vla-AddSeparator pm k) (setq k (1+ k))))))
         (setq pm r))
       (if (= (vla-get-OnMenuBar pm) :vlax-false)
@@ -9237,6 +9343,524 @@
   (rp:finish))
 
 (defun c:RDM () (c:ROADMARK))
+
+;;============================================================================
+;;  v3.7  ROAD PROFILE (vertical alignment) AND LEVELS
+;;  RDPF / ROADPROFILE : the design profile of a road - PVIs (chainage, level)
+;;  joined by grades, with symmetric parabolic vertical curves - and an
+;;  optional existing ground profile along the centre line. Both are stored
+;;  on the road centre line (kept through every rebuild and live update) in
+;;  metres : ROADPRO_PROFILE = ((ch level L) ...)  ROADPRO_GROUND = ((ch level) ...)
+;;  Used by : the longitudinal profile drawing, the cross sections (true
+;;  levels, cut / fill at the CL), the report and Excel file (levels at the
+;;  chainage interval), LandXML export / import and a 3D centre line.
+;;============================================================================
+(setq *rp:defaults* (append *rp:defaults* '(("pfvex" . "10"))))
+
+;; minimum K (m per % of grade change) for stopping sight distance, by design
+;; speed : (km/h  crest  sag)  - AASHTO Green Book (metric)
+(setq *rp:kmin* '((30 2 6) (40 4 9) (50 7 13) (60 11 18) (70 17 23) (80 26 30)
+                  (90 39 38) (100 52 45) (110 74 55) (120 95 63)))
+
+(defun rp:kmin (spd crest / r)
+  (foreach k *rp:kmin* (if (and (not r) (>= (car k) spd)) (setq r k)))
+  (if (null r) (setq r (last *rp:kmin*)))
+  (if crest (cadr r) (caddr r)))
+
+(defun rp:prof-get (e) (vlax-ldata-get (vlax-ename->vla-object e) "ROADPRO_PROFILE"))
+(defun rp:gnd-get (e) (vlax-ldata-get (vlax-ename->vla-object e) "ROADPRO_GROUND"))
+
+;; grade between PVIs a and b (m/m)
+(defun rp:prof-g (a b) (/ (- (cadr b) (cadr a)) (- (car b) (car a))))
+
+;; design level at chainage ch (m), nil outside the profile
+(defun rp:prof-z (pv ch / n i p0 p1 p2 g1 g2 l x r)
+  (if (and (cdr pv) (>= ch (- (car (car pv)) 1e-6)) (<= ch (+ (car (last pv)) 1e-6)))
+    (progn
+      (setq n (length pv) i 1)
+      ;; on a vertical curve : z = zBVC + g1 x + (g2 - g1) x^2 / 2L
+      (while (and (not r) (< i (1- n)))
+        (setq p0 (nth (1- i) pv) p1 (nth i pv) p2 (nth (1+ i) pv) l (caddr p1))
+        (if (and l (> l 0.0) (>= ch (- (car p1) (* 0.5 l))) (<= ch (+ (car p1) (* 0.5 l))))
+          (setq g1 (rp:prof-g p0 p1)
+                g2 (rp:prof-g p1 p2)
+                x  (- ch (- (car p1) (* 0.5 l)))
+                r  (+ (- (cadr p1) (* g1 0.5 l)) (* g1 x) (/ (* (- g2 g1) x x) (* 2.0 l)))))
+        (setq i (1+ i)))
+      ;; on a grade
+      (setq i 0)
+      (while (and (not r) (< i (1- n)))
+        (setq p0 (nth i pv) p1 (nth (1+ i) pv))
+        (if (<= ch (+ (car p1) 1e-6))
+          (setq r (+ (cadr p0) (* (rp:prof-g p0 p1) (- ch (car p0))))))
+        (setq i (1+ i)))
+      r)))
+
+;; ground level at chainage ch (straight between the points), nil outside
+(defun rp:gnd-z (gl ch / r a)
+  (if (and (cdr gl) (>= ch (- (car (car gl)) 1e-6)) (<= ch (+ (car (last gl)) 1e-6)))
+    (progn
+      (setq a (car gl) gl (cdr gl))
+      (while (and gl (not r))
+        (if (<= ch (+ (car (car gl)) 1e-6))
+          (setq r (if (< (- (car (car gl)) (car a)) 1e-9)
+                    (cadr a)
+                    (+ (cadr a) (* (- (cadr (car gl)) (cadr a)) (/ (- ch (car a)) (- (car (car gl)) (car a))))))))
+        (setq a (car gl) gl (cdr gl)))
+      r)))
+
+;; profile in order, ends without vertical curve, curve lengths >= 0
+(defun rp:prof-norm (pv / out)
+  (setq pv (vl-sort pv '(lambda (a b) (< (car a) (car b)))))
+  (foreach p pv
+    (setq out (cons (list (float (car p)) (float (cadr p))
+                          (if (and (caddr p) (> (caddr p) 0.0)) (float (caddr p)) 0.0))
+                    out)))
+  (setq out (reverse out))
+  (if out
+    (setq out (append (list (list (car (car out)) (cadr (car out)) 0.0))
+                      (if (cdr out) (reverse (cdr (reverse (cdr out)))))
+                      (if (cdr out) (list (list (car (last out)) (cadr (last out)) 0.0))))))
+  out)
+
+;; checks : (errors warnings)
+(defun rp:prof-check (pv st en spd / er wa i a b c g1 g2 dA l k km crest)
+  (cond
+    ((< (length pv) 2) (setq er (list "A profile needs at least 2 PVIs (start and end).")))
+    (T
+     (setq i 0)
+     (while (< i (1- (length pv)))
+       (setq a (nth i pv) b (nth (1+ i) pv))
+       (cond
+         ((< (- (car b) (car a)) 0.001)
+          (setq er (cons (strcat "PVI " (itoa (1+ i)) " and PVI " (itoa (+ i 2)) " are at the same chainage "
+                                 (rp:chfmt (car a)) ".") er)))
+         ((> (+ (* 0.5 (caddr a)) (* 0.5 (caddr b))) (+ (- (car b) (car a)) 1e-6))
+          (setq er (cons (strcat "The vertical curves at PVI " (itoa (1+ i)) " and PVI " (itoa (+ i 2))
+                                 " overlap (" (rtos (- (car b) (car a)) 2 3) " m between them, curves need "
+                                 (rtos (* 0.5 (+ (caddr a) (caddr b))) 2 3) " m).") er)))
+         ((> (abs (rp:prof-g a b)) 0.08)
+          (setq wa (cons (strcat "Grade " (rtos (* 100.0 (rp:prof-g a b)) 2 2) " % from " (rp:chfmt (car a))
+                                 " to " (rp:chfmt (car b)) " is steeper than 8 %.") wa))))
+       (setq i (1+ i)))
+     (if (not er)
+       (progn
+         (setq i 1)
+         (while (< i (1- (length pv)))
+           (setq a (nth (1- i) pv) b (nth i pv) c (nth (1+ i) pv)
+                 g1 (rp:prof-g a b) g2 (rp:prof-g b c)
+                 dA (* 100.0 (abs (- g2 g1))) l (caddr b) crest (< g2 g1))
+           (cond
+             ((< dA 0.05))
+             ((< l 1e-6)
+              (if (> dA 0.5)
+                (setq wa (cons (strcat "PVI " (itoa (1+ i)) " at " (rp:chfmt (car b)) " : grade change "
+                                       (rtos dA 2 2) " % without a vertical curve.") wa))))
+             ((< (setq k (/ l dA)) (setq km (rp:kmin spd crest)))
+              (setq wa (cons (strcat "PVI " (itoa (1+ i)) " at " (rp:chfmt (car b)) " : " (if crest "crest" "sag")
+                                     " curve K = " (rtos k 2 1) " is below the minimum K = " (itoa km)
+                                     " for " (itoa spd) " km/h (use L >= " (rtos (* km dA) 2 0) " m).") wa))))
+           (setq i (1+ i)))))
+     (if (> (car (car pv)) (+ st 0.001))
+       (setq wa (cons (strcat "The profile starts at " (rp:chfmt (car (car pv))) ", after the road start "
+                              (rp:chfmt st) " : no levels before it.") wa)))
+     (if (< (car (last pv)) (- en 0.001))
+       (setq wa (cons (strcat "The profile ends at " (rp:chfmt (car (last pv))) ", before the road end "
+                              (rp:chfmt en) " : no levels after it.") wa)))))
+  (list (reverse er) (reverse wa)))
+
+;; split a text line on , ; tab or spaces
+(defun rp:csv-split (s / i out)
+  (setq s (vl-string-translate ";\t " ",,," s))
+  (while (setq i (vl-string-search "," s))
+    (setq out (cons (substr s 1 i) out) s (substr s (+ i 2))))
+  (vl-remove "" (reverse (cons s out))))
+
+;; read "chainage, level [, curve length]" lines (chainage 120 or 0+120);
+;; lines that are not numbers (headings) are skipped
+(defun rp:prof-read (path ground / f l tk c z v out)
+  (if (setq f (open path "r"))
+    (progn
+      (while (setq l (read-line f))
+        (setq tk (rp:csv-split (vl-string-trim " \t\r\n" l)))
+        (if (and (cadr tk) (setq c (rp:dist (car tk))) (setq z (distof (cadr tk) 2)))
+          (setq out (cons (if ground
+                            (list c z)
+                            (list c z (if (and (caddr tk) (setq v (distof (caddr tk) 2))) (max 0.0 v) 0.0)))
+                          out))))
+      (close f)))
+  (vl-sort out '(lambda (a b) (< (car a) (car b)))))
+
+;; a chainage typed on the command line (120 or 0+120); def on Enter
+(defun rp:getch (msg def / s v go)
+  (setq go T)
+  (while go
+    (setq s (vl-string-trim " " (getstring msg)))
+    (cond ((= s "") (setq v def go nil))
+          ((setq v (rp:dist s)) (setq go nil))
+          (T (princ "\n  Not a chainage - type 120 or 0+120."))))
+  v)
+
+;; PVIs typed on the command line
+(defun rp:prof-enter (st en ground / pv c z l k)
+  (setq k 1)
+  (princ (strcat "\n  Road from " (rp:chfmt st) " to " (rp:chfmt en) ". Enter the "
+                 (if ground "ground points" "PVIs") " in chainage order, Enter on a chainage to finish."))
+  (while (and (setq c (rp:getch (strcat "\n" (if ground "Ground point " "PVI ") (itoa k) " chainage"
+                                        (if (= k 1) (strcat " <" (rp:chfmt st) ">") " <finish>") ": ")
+                                (if (= k 1) st nil)))
+              (setq z (getreal (strcat "\n  Level at " (rp:chfmt c) " (m) <finish>: "))))
+    (setq l 0.0)
+    (if (and (not ground) (> k 1))
+      (progn
+        (initget 4)
+        (if (null (setq l (getreal "\n  Vertical curve length at this PVI (m), 0 = none <0>: "))) (setq l 0.0))))
+    (setq pv (cons (if ground (list c z) (list c z l)) pv) k (1+ k)))
+  (reverse pv))
+
+;; store a design profile on road e after the checks. Returns T when stored
+(defun rp:prof-store (e pv / data fac len st en chk)
+  (setq data (rp:xget e)
+        fac  (if (> (atof (rp:xv "FAC" data)) 0.0) (atof (rp:xv "FAC" data)) 1.0)
+        len  (vlax-curve-getDistAtParam e (vlax-curve-getEndParam e))
+        st   (atof (rp:xv "CHST" data))
+        en   (+ st (/ len fac))
+        pv   (rp:prof-norm pv)
+        chk  (rp:prof-check pv st en (rp:prof-speed data)))
+  (foreach m (cadr chk) (princ (strcat "\n  Profile warning: " m)))
+  (if (car chk)
+    (progn (alert (strcat "The profile was not saved:\n\n" (rp:join (car chk) "\n"))) nil)
+    (progn
+      (vlax-ldata-put (vlax-ename->vla-object e) "ROADPRO_PROFILE" pv)
+      (princ (strcat "\n  Profile saved : " (itoa (length pv)) " PVIs, " (rp:chfmt (car (car pv))) " to "
+                     (rp:chfmt (car (last pv))) ". RDX and RDR now show true levels; RDPF Draw draws the long section."))
+      T)))
+
+(defun rp:prof-speed (data / v)
+  (setq v (atoi (rp:xv "SPEED" data)))
+  (if (> v 0) v 50))
+
+;; command line listing of the profile
+(defun rp:prof-list (pv gl / i a b c g1 g2 l)
+  (if (null pv)
+    (princ "\n  No design profile on this road yet.")
+    (progn
+      (princ "\n  PVI   CHAINAGE       LEVEL (m)   GRADE OUT     CURVE")
+      (setq i 0)
+      (foreach p pv
+        (setq a (if (> i 0) (nth (1- i) pv)) c (nth (1+ i) pv) l (caddr p))
+        (princ (strcat "\n  " (rp:pad (itoa (1+ i)) 6) (rp:pad (rp:chfmt (car p)) 15)
+                       (rp:pad (rtos (cadr p) 2 3) 12)
+                       (rp:pad (if c (strcat (rp:sgn3 (* 100.0 (rp:prof-g p c))) " %") "-") 14)
+                       (if (and a c (> l 0.0))
+                         (strcat "L = " (rtos l 2 2) " m  K = "
+                                 (rtos (/ l (max 1e-9 (* 100.0 (abs (- (rp:prof-g p c) (rp:prof-g a p)))))) 2 1)
+                                 (if (< (rp:prof-g p c) (rp:prof-g a p)) "  crest" "  sag"))
+                         "")))
+        (setq i (1+ i)))))
+  (princ (strcat "\n  Ground profile : " (if gl (strcat (itoa (length gl)) " points, "
+                                                         (rp:chfmt (car (car gl))) " to " (rp:chfmt (car (last gl))))
+                                         "none")))
+  (princ))
+
+;; chainages to sample between c0 and c1 : every step, plus every PVI and curve end
+(defun rp:prof-stations (pv c0 c1 step / out c)
+  (setq c c0)
+  (while (< c (- c1 1e-6)) (setq out (cons c out) c (+ c step)))
+  (setq out (cons c1 out))
+  (foreach p pv
+    (foreach x (list (car p) (- (car p) (* 0.5 (caddr p))) (+ (car p) (* 0.5 (caddr p))))
+      (if (and (> x (+ c0 1e-6)) (< x (- c1 1e-6))) (setq out (cons x out)))))
+  (setq out (vl-sort out '<) c nil)
+  (foreach x out (if (or (null c) (> (- x (car c)) 1e-6)) (setq c (cons x c))))
+  (reverse c))
+
+(defun rp:prof-layers ()
+  (rp:mklayer "ROAD-PROFILE"        7              nil 25)
+  (rp:mklayer "ROAD-PROFILE-GRID"   '(190 190 190) nil 9)
+  (rp:mklayer "ROAD-PROFILE-DESIGN" '(255 0 0)     nil 35)
+  (rp:mklayer "ROAD-PROFILE-GROUND" '(0 150 0)     nil 25)
+  (rp:mklayer "ROAD-PROFILE-TEXT"   7              nil 18)
+  (rp:mklayer "ROAD-PROFILE-3D"     '(255 0 0)     nil 35))
+
+(defun rp:floor (x) (if (and (< x 0.0) (/= x (fix x))) (1- (fix x)) (fix x)))
+
+(defun rp:pf-text (str p h rot / tx)
+  (setq tx (rp:text str p h "ROAD-PROFILE-TEXT" 0.0))
+  (if (/= rot 0.0) (vla-put-Rotation tx rot))
+  tx)
+
+;; Longitudinal profile drawing, datum line starting at pt. vex = vertical exaggeration
+(defun rp:prof-draw (e pv gl pt vex / data fac st len en iv th c0 c1 zs zmin zmax datum
+                                    x0 y0 xx yy sta pts c z zg i a b p g step rh hx yb rows
+                                    top nm k l q cg)
+  (setq data (rp:xget e)
+        fac  (if (> (atof (rp:xv "FAC" data)) 0.0) (atof (rp:xv "FAC" data)) 1.0)
+        st   (atof (rp:xv "CHST" data))
+        len  (vlax-curve-getDistAtParam e (vlax-curve-getEndParam e))
+        en   (+ st (/ len fac))
+        iv   (if (> (atof (rp:xv "CHINT" data)) 0.0) (atof (rp:xv "CHINT" data)) 20.0)
+        th   (* fac (rp:num "txth"))
+        nm   (rp:xv "NAME" data)
+        c0   (min (if pv (car (car pv)) 1e99) (if gl (car (car gl)) 1e99))
+        c1   (max (if pv (car (last pv)) -1e99) (if gl (car (last gl)) -1e99))
+        step (max 0.5 (min 5.0 (/ iv 4.0)))
+        x0   (car pt) y0 (cadr pt))
+  (defun xx (ch) (+ x0 (* fac (- ch c0))))
+  (defun yy (z) (+ y0 (* fac vex (- z datum))))
+  ;; level range
+  (setq sta (rp:prof-stations pv c0 c1 step) zmin 1e99 zmax -1e99)
+  (foreach ch sta
+    (foreach z (list (if pv (rp:prof-z pv ch)) (if gl (rp:gnd-z gl ch)))
+      (if z (setq zmin (min zmin z) zmax (max zmax z)))))
+  (foreach p gl (setq zmin (min zmin (cadr p)) zmax (max zmax (cadr p))))
+  (setq zs    (cond ((<= (- zmax zmin) 8.0) 1.0) ((<= (- zmax zmin) 40.0) 5.0) (T 10.0))
+        datum (* zs (rp:floor (/ (- zmin zs) zs)))
+        top   (* zs (1+ (rp:floor (/ (+ zmax zs) zs)))))
+  ;; grid : levels every zs, chainages every iv
+  (setq z datum)
+  (while (<= z (+ top 1e-6))
+    (rp:line (list x0 (yy z)) (list (xx c1) (yy z)) (if (equal z datum 1e-6) "ROAD-PROFILE" "ROAD-PROFILE-GRID") 0.0)
+    (rp:ltext (rtos z 2 2) (list (- x0 (* 6.0 th)) (yy z)) (* 0.7 th) "ROAD-PROFILE-TEXT")
+    (setq z (+ z zs)))
+  (setq cg (* iv (rp:floor (/ (+ c0 1e-6) iv))))
+  (foreach ch (vl-remove-if '(lambda (x) (or (< x (- c0 1e-6)) (> x (+ c1 1e-6))))
+                             (append (list c0) (rp:prof-stations nil cg c1 iv) (list c1)))
+    (rp:line (list (xx ch) (yy datum)) (list (xx ch) (yy top)) "ROAD-PROFILE-GRID" 0.0))
+  (rp:line (list x0 (yy datum)) (list x0 (yy top)) "ROAD-PROFILE" 0.0)
+  (rp:line (list (xx c1) (yy datum)) (list (xx c1) (yy top)) "ROAD-PROFILE" 0.0)
+  ;; ground line
+  (if (cdr gl)
+    (rp:mkpl (mapcar '(lambda (p) (list (list (xx (car p)) (yy (cadr p))) 0.0)) gl) "ROAD-PROFILE-GROUND" 0.0 nil))
+  ;; design line, tangents through the PVIs, PVI and curve data
+  (if (cdr pv)
+    (progn
+      (setq pts nil)
+      (foreach ch (rp:prof-stations pv (car (car pv)) (car (last pv)) step)
+        (setq pts (cons (list (list (xx ch) (yy (rp:prof-z pv ch))) 0.0) pts)))
+      (rp:mkpl (reverse pts) "ROAD-PROFILE-DESIGN" 0.0 nil)
+      (rp:mkpl (mapcar '(lambda (p) (list (list (xx (car p)) (yy (cadr p))) 0.0)) pv) "ROAD-PROFILE-GRID" 0.0 nil)
+      (setq i 0)
+      (foreach p pv
+        (setq a (if (> i 0) (nth (1- i) pv)) b (nth (1+ i) pv) l (caddr p) q (list (xx (car p)) (yy (cadr p))))
+        (vla-put-Layer (vla-AddCircle *rp:spc* (rp:p3 q 0.0) (* 0.4 th)) "ROAD-PROFILE")
+        (rp:line q (list (car q) (+ (cadr q) (* 3.0 th))) "ROAD-PROFILE" 0.0)
+        (rp:pf-text (strcat "PVI " (itoa (1+ i)) "  CH " (rp:chfmt (car p)) "  EL " (rtos (cadr p) 2 3)
+                            (if (and a b (> l 0.0))
+                              (strcat "  L " (rtos l 2 1) " m  K "
+                                      (rtos (/ l (max 1e-9 (* 100.0 (abs (- (rp:prof-g p b) (rp:prof-g a p)))))) 2 1))
+                              ""))
+                    (list (car q) (+ (cadr q) (* 3.6 th))) (* 0.7 th) (* 0.5 pi))
+        (if (and a b (> l 0.0))
+          (foreach ch (list (- (car p) (* 0.5 l)) (+ (car p) (* 0.5 l)))
+            (setq z (rp:prof-z pv ch))
+            (rp:line (list (xx ch) (- (yy z) th)) (list (xx ch) (+ (yy z) th)) "ROAD-PROFILE" 0.0)
+            (rp:pf-text (if (< ch (car p)) "BVC" "EVC") (list (xx ch) (- (yy z) (* 1.6 th))) (* 0.6 th) 0.0)))
+        ;; grade on the tangent after this PVI
+        (if b
+          (progn
+            (setq g (rp:prof-g p b)
+                  c (* 0.5 (+ (car p) (* 0.5 l) (- (car b) (* 0.5 (caddr b)))))
+                  z (rp:prof-z pv c))
+            (if z
+              (rp:pf-text (strcat (rp:sgn3 (* 100.0 g)) " %") (list (xx c) (+ (yy z) (* 1.2 th))) (* 0.8 th)
+                          (atan (* g vex))))))
+        (setq i (1+ i)))))
+  ;; band table under the datum : design level, ground level, cut / fill, chainage
+  (setq rh (* 6.0 th)
+        hx (- x0 (* 24.0 th))
+        rows (vl-remove nil (list (if pv "DESIGN LEVEL") (if gl "GROUND LEVEL") (if (and pv gl) "CUT (+) / FILL (-)") "CHAINAGE"))
+        yb (- (yy datum) (* 1.5 th)))
+  (setq k 0)
+  (foreach r rows
+    (rp:line (list hx (- yb (* k rh))) (list (xx c1) (- yb (* k rh))) "ROAD-PROFILE" 0.0)
+    (rp:ltext r (list (+ hx th) (- yb (* (+ k 0.5) rh))) (* 0.8 th) "ROAD-PROFILE-TEXT")
+    (setq k (1+ k)))
+  (rp:line (list hx (- yb (* k rh))) (list (xx c1) (- yb (* k rh))) "ROAD-PROFILE" 0.0)
+  (foreach x (list hx x0 (xx c1)) (rp:line (list x yb) (list x (- yb (* k rh))) "ROAD-PROFILE" 0.0))
+  (foreach ch (vl-remove-if '(lambda (x) (or (< x (- c0 1e-6)) (> x (+ c1 1e-6))))
+                             (append (list c0) (rp:prof-stations nil cg c1 iv) (list c1)))
+    (setq z (if pv (rp:prof-z pv ch)) zg (if gl (rp:gnd-z gl ch)) k 0)
+    (foreach r rows
+      (setq a (cond ((= r "DESIGN LEVEL") (if z (rtos z 2 3) "-"))
+                    ((= r "GROUND LEVEL") (if zg (rtos zg 2 3) "-"))
+                    ((= r "CHAINAGE") (rp:chfmt ch))
+                    (T (if (and z zg) (rp:sgn3 (- zg z)) "-"))))
+      (rp:pf-text a (list (xx ch) (- yb (* (+ k 0.5) rh))) (* 0.6 th) (* 0.5 pi))
+      (setq k (1+ k))))
+  ;; title
+  (rp:ltext (strcat "LONGITUDINAL PROFILE  -  " nm "   |   Horizontal 1 : 1   Vertical x " (rtos vex 2 1)
+                    "   |   Datum " (rtos datum 2 3) " m   |   Levels in m")
+            (list hx (+ (yy top) (* 3.0 th))) (* 1.4 th) "ROAD-PROFILE-TEXT")
+  (if (and pv (or (> (car (car pv)) (+ st 0.001)) (< (car (last pv)) (- en 0.001))))
+    (princ "\n  Note : the profile does not cover the whole road."))
+  (princ "\n  Longitudinal profile drawn."))
+
+;; 3D polyline of the centre line at design level (for Civil 3D / surfaces)
+(defun rp:prof-3d (e pv / data fac st len d dd z lst sa n o v p)
+  (setq data (rp:xget e)
+        fac  (if (> (atof (rp:xv "FAC" data)) 0.0) (atof (rp:xv "FAC" data)) 1.0)
+        st   (atof (rp:xv "CHST" data))
+        len  (vlax-curve-getDistAtParam e (vlax-curve-getEndParam e))
+        dd   nil)
+  ;; every metre, every vertex and every PVI / curve end
+  (setq d 0.0)
+  (while (< d len) (setq dd (cons d dd) d (+ d fac)))
+  (setq dd (cons len dd) v 0)
+  (repeat (1+ (fix (+ 0.5 (vlax-curve-getEndParam e))))
+    (if (setq d (vlax-curve-getDistAtParam e v)) (setq dd (cons d dd)))
+    (setq v (1+ v)))
+  (foreach x (rp:prof-stations pv (car (car pv)) (car (last pv)) 1e99)
+    (setq dd (cons (* fac (- x st)) dd)))
+  (setq dd (vl-sort (vl-remove-if '(lambda (x) (or (< x -1e-6) (> x (+ len 1e-6)))) dd) '<) v nil)
+  (foreach x dd (if (or (null v) (> (- x (car v)) (* 1e-4 fac))) (setq v (cons x v))))
+  (foreach x (reverse v)
+    (if (setq z (rp:prof-z pv (+ st (/ x fac))))
+      (setq p   (vlax-curve-getPointAtDist e (min x len))
+            lst (cons (* fac z) (cons (cadr p) (cons (car p) lst))))))
+  (setq lst (reverse lst))
+  (if (> (setq n (length lst)) 3)
+    (progn
+      (setq sa (vlax-make-safearray vlax-vbDouble (cons 0 (1- n))))
+      (vlax-safearray-fill sa lst)
+      (setq o (vla-Add3DPoly *rp:spc* sa))
+      (vla-put-Layer o "ROAD-PROFILE-3D")
+      (princ (strcat "\n  3D centre line drawn at design level (" (itoa (/ n 3)) " points, layer ROAD-PROFILE-3D).")))
+    (princ "\n  The profile does not cover the road - no 3D line drawn.")))
+
+;; levels at the chainage interval for the report / Excel file : rows of
+;; (chainage CL-design ground cut/fill left-edge right-edge)
+(defun rp:prof-rows (e / data fac st len iv pv gl hw cf ct lst c z zg out)
+  ;; levels in m; c is reused for the chainage list
+  (setq data (rp:xget e)
+        pv   (rp:prof-get e)
+        gl   (rp:gnd-get e))
+  (if (or pv gl)
+    (progn
+      (setq fac (if (> (atof (rp:xv "FAC" data)) 0.0) (atof (rp:xv "FAC" data)) 1.0)
+            st  (atof (rp:xv "CHST" data))
+            len (vlax-curve-getDistAtParam e (vlax-curve-getEndParam e))
+            iv  (if (> (atof (rp:xv "CHINT" data)) 0.0) (atof (rp:xv "CHINT" data)) 20.0)
+            hw  (* 0.5 (atof (rp:xv "W" data)))
+            cf  (* 0.01 (rp:num "xcf"))
+            ct  (rp:val "xcamb"))
+      ;; the road start and end, every multiple of the interval, every PVI
+      (setq c (* iv (1+ (rp:floor (/ (+ st 1e-6) iv)))) lst (list st))
+      (while (< c (- (+ st (/ len fac)) 1e-6)) (setq lst (cons c lst) c (+ c iv)))
+      (setq lst (cons (+ st (/ len fac)) lst))
+      (foreach p pv (if (and (> (car p) st) (< (car p) (+ st (/ len fac)))) (setq lst (cons (car p) lst))))
+      (setq lst (vl-sort lst '<) c nil)
+      (foreach x lst (if (or (null c) (> (- x (car c)) 1e-6)) (setq c (cons x c))))
+      (setq lst (reverse c))
+      (foreach x lst
+        (setq z (if pv (rp:prof-z pv x)) zg (if gl (rp:gnd-z gl x)))
+        (setq out (cons (list (rp:chfmt x)
+                              (if z (rtos z 2 3) "-")
+                              (if zg (rtos zg 2 3) "-")
+                              (if (and z zg) (rp:sgn3 (- zg z)) "-")
+                              (if z (rtos (+ z (rp:edge-dz ct cf hw T)) 2 3) "-")
+                              (if z (rtos (+ z (rp:edge-dz ct cf hw nil)) 2 3) "-"))
+                        out)))
+      (reverse out))))
+
+;; level of the carriageway edge against the CL (crossfall type of RDX)
+(defun rp:edge-dz (ct cf hw left)
+  (cond ((= ct "1") (* cf hw (if left 1.0 -1.0)))     ; one-way fall to the right
+        ((= ct "2") (* cf hw (if left -1.0 1.0)))     ; one-way fall to the left
+        (T (* -1.0 cf hw))))                           ; camber : both edges lower
+
+;; note for a cross section at chainage ch : design / ground level at the CL
+(defun rp:prof-note (e ch / pv gl z zg)
+  (setq pv (rp:prof-get e) gl (rp:gnd-get e)
+        z  (if pv (rp:prof-z pv ch)) zg (if gl (rp:gnd-z gl ch)))
+  (setq *rp:xz0* z)
+  (strcat (if z (strcat "CL design level " (rtos z 2 3) " m") "")
+          (if zg (strcat (if z "   |   " "") "Ground at CL " (rtos zg 2 3) " m") "")
+          (if (and z zg) (strcat "   |   " (if (>= zg z) "CUT " "FILL ") (rtos (abs (- zg z)) 2 3) " m") "")))
+
+;; profile summary rows for the road report
+(defun rp:prof-report-rows (e / pv gl i a b zs out)
+  (setq pv (rp:prof-get e) gl (rp:gnd-get e))
+  (if pv
+    (progn
+      (setq out (list (list "#" "VERTICAL ALIGNMENT (PROFILE)")
+                      (list "PVIs" (strcat (itoa (length pv)) ", " (rp:chfmt (car (car pv))) " to " (rp:chfmt (car (last pv)))))))
+      (setq zs (mapcar 'cadr pv))
+      (setq out (append out (list (list "PVI levels" (strcat (rtos (apply 'min zs) 2 3) " to " (rtos (apply 'max zs) 2 3) " m")))))
+      (setq i 0)
+      (while (< i (1- (length pv)))
+        (setq a (nth i pv) b (nth (1+ i) pv))
+        (setq out (append out (list (list (strcat "Grade " (rp:chfmt (car a)) " - " (rp:chfmt (car b)))
+                                          (strcat (rp:sgn3 (* 100.0 (rp:prof-g a b))) " %")))))
+        (setq i (1+ i)))
+      (setq i 1)
+      (while (< i (1- (length pv)))
+        (setq a (nth (1- i) pv) b (nth i pv))
+        (if (> (caddr b) 0.0)
+          (setq out (append out (list (list (strcat "Vertical curve at " (rp:chfmt (car b)))
+                                            (strcat "L " (rtos (caddr b) 2 2) " m, K "
+                                                    (rtos (/ (caddr b) (max 1e-9 (* 100.0 (abs (- (rp:prof-g b (nth (1+ i) pv)) (rp:prof-g a b)))))) 2 1)
+                                                    (if (< (rp:prof-g b (nth (1+ i) pv)) (rp:prof-g a b)) " crest" " sag")))))))
+        (setq i (1+ i)))))
+  (if gl (setq out (append out (list (list "Ground profile" (strcat (itoa (length gl)) " points"))))))
+  out)
+
+(defun c:ROADPROFILE (/ sel e data fac st len en pv gl k pt v path)
+  (rp:start) (rp:space) (rp:world) (rp:layers) (rp:prof-layers)
+  (if (setq sel (rp:pick-road "\nSelect the road centre line (layer ROAD-CL): "))
+    (progn
+      (setq e    (car sel)
+            data (rp:xget e)
+            fac  (if (> (atof (rp:xv "FAC" data)) 0.0) (atof (rp:xv "FAC" data)) 1.0)
+            st   (atof (rp:xv "CHST" data))
+            len  (vlax-curve-getDistAtParam e (vlax-curve-getEndParam e))
+            en   (+ st (/ len fac))
+            pv   (rp:prof-get e)
+            gl   (rp:gnd-get e))
+      (rp:prof-list pv gl)
+      (initget "Pvi File Ground Draw 3D List Clear")
+      (setq k (getkword (strcat "\nRoad profile [Pvi/File/Ground/Draw/3D/List/Clear] <" (if (or pv gl) "Draw" "Pvi") ">: ")))
+      (if (null k) (setq k (if (or pv gl) "Draw" "Pvi")))
+      (cond
+        ((= k "Pvi")
+         (if (setq v (rp:prof-enter st en nil)) (rp:prof-store e v)))
+        ((= k "File")
+         (if (setq path (getfiled "Profile : chainage, level, vertical curve length" (getvar "DWGPREFIX") "csv;txt" 0))
+           (if (setq v (rp:prof-read path nil))
+             (rp:prof-store e v)
+             (princ "\n  No chainage / level lines found in the file."))))
+        ((= k "Ground")
+         (initget "File Enter")
+         (if (= (getkword "\nExisting ground along the CL [File/Enter] <File>: ") "Enter")
+           (setq v (rp:prof-enter st en T))
+           (if (setq path (getfiled "Ground : chainage, level" (getvar "DWGPREFIX") "csv;txt" 0))
+             (setq v (rp:prof-read path T))))
+         (if (cdr v)
+           (progn
+             (vlax-ldata-put (vlax-ename->vla-object e) "ROADPRO_GROUND" (vl-sort v '(lambda (a b) (< (car a) (car b)))))
+             (princ (strcat "\n  Ground profile saved : " (itoa (length v)) " points.")))
+           (princ "\n  A ground profile needs at least 2 points - nothing saved.")))
+        ((= k "Draw")
+         (if (not (or (cdr pv) (cdr gl)))
+           (princ "\n  No profile on this road - add the PVIs first (RDPF, Pvi or File).")
+           (progn
+             (initget 6)
+             (if (setq v (getreal (strcat "\nVertical exaggeration <" (rp:val "pfvex") ">: ")))
+               (rp:set "pfvex" (rtos v 2 2)))
+             (if (setq pt (getpoint "\nPick the start of the datum line (bottom left of the profile): "))
+               (rp:prof-draw e pv gl (rp:p2 pt) (rp:num "pfvex"))))))
+        ((= k "3D")
+         (if (cdr pv) (rp:prof-3d e pv) (princ "\n  No design profile on this road.")))
+        ((= k "List") (rp:prof-list pv gl))
+        ((= k "Clear")
+         (initget "Design Ground Both")
+         (setq v (getkword "\nClear which profile [Design/Ground/Both] <keep both>: "))
+         (if (member v '("Design" "Both")) (vlax-ldata-delete (vlax-ename->vla-object e) "ROADPRO_PROFILE"))
+         (if (member v '("Ground" "Both")) (vlax-ldata-delete (vlax-ename->vla-object e) "ROADPRO_GROUND"))
+         (princ (if v (strcat "\n  " v " profile cleared.") "\n  Nothing cleared."))))))
+  (rp:finish))
+
+(defun c:RDPF () (c:ROADPROFILE))
 
 (defun c:ROADPRORESET ()
   (initget "Yes No")
