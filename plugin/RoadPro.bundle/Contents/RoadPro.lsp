@@ -374,12 +374,15 @@
         *rp:live-run* nil
         *rp:replay*   nil
         *rp:presetcl* nil
+        *rp:ccache*   nil
         *rp:sv*     (mapcar '(lambda (v) (cons v (getvar v)))
-                            '("CMDECHO" "PLINETYPE" "PLINEWID" "FILLETRAD" "PEDITACCEPT" "OSMODE" "DIMZIN")))
+                            '("CMDECHO" "PLINETYPE" "PLINEWID" "FILLETRAD" "PEDITACCEPT" "OSMODE" "DIMZIN" "OFFSETGAPTYPE")))
   (vla-StartUndoMark *rp:doc*)
   ;; v3.6.2 : rtos follows DIMZIN - fixed so numbers, chainages and the
   ;; LandXML date look the same in every drawing (8 = as acadiso.dwt)
   (setvar "DIMZIN" 8)
+  ;; v3.7 : road edges keep sharp corners (1 / 2 rounded or cut them off)
+  (setvar "OFFSETGAPTYPE" 0)
   (setq *rp:mk0* (entlast) *rp:cset* nil *rp:cov* nil *rp:xc* nil *rp:lanes* nil *rp:cinx* nil)
   (setvar "CMDECHO" 0))
 
@@ -607,8 +610,9 @@
 ;;----------------------------------------------------------------------------
 ;;  Geometry helpers
 ;;----------------------------------------------------------------------------
-;; Point at distance d along the curve, shifted sideways by off (+ = left)
-(defun rp:offpt (cl d off / par p dv l)
+;; Point at distance d along the curve, shifted sideways by off (+ = left).
+;; Plain normal offset : at a sharp vertex it leaves a gap outside and a loop inside.
+(defun rp:offpt0 (cl d off / par p dv l)
   (setq d   (max 0.0 (min d *rp:len*))
         par (vlax-curve-getParamAtDist cl d))
   (if (null par)
@@ -622,10 +626,93 @@
   (list (- (car p)  (* off (/ (cadr dv) l)))
         (+ (cadr p) (* off (/ (car dv) l)))))
 
+;;----------------------------------------------------------------------------
+;;  v3.7 : SHARP CORNERS.  A centre line drawn with sharp corners (no curve)
+;;  gave road edges with a sharp corner (OFFSET) but shoulders, barricades,
+;;  corridor strips and lines with a gap on the outside of the corner and a
+;;  loop on the inside, so nothing met at the corner. rp:offpt now follows
+;;  the true offset line : outside, the two sides are extended to meet at
+;;  the mitre point; inside, they stop where they cross.
+;;----------------------------------------------------------------------------
+;; sharp vertices of polyline cl : ((dist param turn len-before len-after) ...)
+(defun rp:corners (cl / key hit o n i b0 b1 p0 p1 p2 a1 a2 th out)
+  (setq key (list cl (vlax-curve-getEndParam cl) (vlax-curve-getDistAtParam cl (vlax-curve-getEndParam cl))))
+  (if (setq hit (assoc key *rp:ccache*))
+    (cdr hit)
+    (progn
+      (setq o (if (= (type cl) 'ENAME) (vlax-ename->vla-object cl) cl))
+      (if (= (vla-get-ObjectName o) "AcDbPolyline")
+        (progn
+          (setq n (fix (+ 0.5 (vlax-curve-getEndParam o))) i 1)
+          (while (< i n)
+            (setq b0 (vla-GetBulge o (1- i)) b1 (vla-GetBulge o i))
+            (if (and (< (abs b0) 1e-9) (< (abs b1) 1e-9))
+              (progn
+                (setq p0 (vlax-curve-getPointAtParam o (1- i))
+                      p1 (vlax-curve-getPointAtParam o i)
+                      p2 (vlax-curve-getPointAtParam o (1+ i)))
+                (if (and (> (distance p0 p1) 1e-9) (> (distance p1 p2) 1e-9))
+                  (progn
+                    (setq a1 (angle p0 p1) a2 (angle p1 p2)
+                          th (rem (- a2 a1) (* 2.0 pi)))
+                    (if (> th pi) (setq th (- th (* 2.0 pi))))
+                    (if (< th (- pi)) (setq th (+ th (* 2.0 pi))))
+                    (if (and (> (abs th) (/ pi 360.0)) (< (abs th) (* 0.97 pi)))
+                      (setq out (cons (list (vlax-curve-getDistAtParam o i) i th (distance p0 p1) (distance p1 p2)) out)))))))
+            (setq i (1+ i)))))
+      (setq *rp:ccache* (cons (cons key (reverse out)) (if (< (length *rp:ccache*) 8) *rp:ccache* (rp:take *rp:ccache* 7))))
+      (reverse out))))
+
+;; Point at distance d, offset off (+ left), following the true offset line
+(defun rp:offpt (cl d off / cs c s t0 th inside p1 v t1 t2 n1 n2 k r)
+  (if (or (< (abs off) 1e-9) (null (setq cs (rp:corners cl))))
+    (rp:offpt0 cl d off)
+    (progn
+      (foreach x cs
+        (if (and (not c) (< (abs (- d (car x))) (* (abs off) (/ (sin (* 0.5 (abs (caddr x)))) (cos (* 0.5 (abs (caddr x))))))))
+          (setq c x)))
+      (if (null c)
+        (rp:offpt0 cl d off)
+        (progn
+          (setq th     (caddr c)
+                t0     (min (* (abs off) (/ (sin (* 0.5 (abs th))) (cos (* 0.5 (abs th)))))
+                            (nth 3 c) (nth 4 c))
+                s      (- d (car c))
+                inside (or (and (> th 0.0) (> off 0.0)) (and (< th 0.0) (< off 0.0)))
+                v      (vlax-curve-getPointAtParam cl (cadr c))
+                t1     (rp:unit2 (vlax-curve-getPointAtParam cl (1- (cadr c))) v)
+                t2     (rp:unit2 v (vlax-curve-getPointAtParam cl (1+ (cadr c))))
+                n1     (list (- (cadr t1)) (car t1))
+                n2     (list (- (cadr t2)) (car t2))
+                k      (+ 1.0 (* (car t1) (car t2)) (* (cadr t1) (cadr t2))))
+          (cond
+            ((>= (abs s) t0) (rp:offpt0 cl d off))
+            ;; inside : the mitre point, where the two offset sides cross
+            (inside
+             (list (+ (car v) (/ (* off (+ (car n1) (car n2))) k))
+                   (+ (cadr v) (/ (* off (+ (cadr n1) (cadr n2))) k))))
+            ;; outside : the sides run on to the mitre point
+            ((<= s 0.0)
+             (list (+ (car v) (* off (car n1)) (* (car t1) (+ s s t0)))
+                   (+ (cadr v) (* off (cadr n1)) (* (cadr t1) (+ s s t0)))))
+            (T
+             (list (+ (car v) (* off (car n2)) (* (car t2) (- (+ s s) t0)))
+                   (+ (cadr v) (* off (cadr n2)) (* (cadr t2) (- (+ s s) t0)))))))))))
+
+;; n+1 stations from a to b, plus every sharp corner of cl between them
+(defun rp:dlist (cl a b n / out i x)
+  (setq i 0)
+  (repeat (1+ n) (setq out (cons (+ a (* (- b a) (/ (float i) n))) out) i (1+ i)))
+  (foreach c (rp:corners cl)
+    (if (and (> (car c) (+ (min a b) 1e-6)) (< (car c) (- (max a b) 1e-6))) (setq out (cons (car c) out))))
+  (setq out (vl-sort out (if (> b a) '< '>)) x nil)
+  (foreach d out (if (or (null x) (> (abs (- d (car x))) 1e-6)) (setq x (cons d x))))
+  (reverse x))
+
 ;; Local frame at distance d : (point  left-normal  tangent)
 (defun rp:frame (cl d / p q n)
-  (setq p (rp:offpt cl d 0.0)
-        q (rp:offpt cl d 1.0)
+  (setq p (rp:offpt0 cl d 0.0)
+        q (rp:offpt0 cl d 1.0)
         n (list (- (car q) (car p)) (- (cadr q) (cadr p))))
   (list p n (list (cadr n) (- (car n)))))
 
@@ -717,14 +804,19 @@
   h)
 
 ;; Solid fill inside outer object (optionally minus inner object)
-(defun rp:solidfill (outer inner lay elev / h)
+(defun rp:solidfill (outer inner lay elev / h r)
   (setq h (rp:newhatch "SOLID" T elev))
   (vla-put-Layer h lay)
-  (vla-AppendOuterLoop h (rp:objarr (list outer)))
-  (if inner (vla-AppendInnerLoop h (rp:objarr (list inner))))
-  (vla-Evaluate h)
-  (setq *rp:hatches* (cons h *rp:hatches*))
-  h)
+  ;; v3.7 : a shape with no area (a unit squeezed inside a sharp corner) is skipped
+  ;; instead of stopping the whole command
+  (setq r (vl-catch-all-apply
+            '(lambda ()
+               (vla-AppendOuterLoop h (rp:objarr (list outer)))
+               (if inner (vla-AppendInnerLoop h (rp:objarr (list inner))))
+               (vla-Evaluate h))))
+  (if (vl-catch-all-error-p r)
+    (progn (vl-catch-all-apply 'vla-Delete (list h)) nil)
+    (progn (setq *rp:hatches* (cons h *rp:hatches*)) h)))
 
 (defun rp:text (str pt h lay elev / tx)
   (setq tx (vla-AddText *rp:spc* str (rp:p3 pt elev) h))
@@ -857,14 +949,15 @@
 ;;----------------------------------------------------------------------------
 ;; Solid band between side offsets o1 and o2 (+ left), chunked every 50 m.
 ;; lines = T also draws the two long boundary lines (black)
-(defun rp:band (cl a b o1 o2 lay elev fac lines / s0 s1 n i d pa pb bnd h)
+(defun rp:band (cl a b o1 o2 lay elev fac lines / s0 s1 n i d pa pb bnd h dl)
   (setq s0 a)
   (while (< s0 (- b 1e-6))
     (setq s1 (min b (+ s0 (* 50.0 fac)))
           n  (max 1 (fix (+ 0.999999 (/ (- s1 s0) fac))))
-          i  0 pa nil pb nil)
+          i  0 pa nil pb nil
+          dl (rp:dlist cl s0 s1 n) n (1- (length dl)))   ; v3.7 : sharp corners included
     (repeat (1+ n)
-      (setq d  (+ s0 (* (- s1 s0) (/ (float i) n)))
+      (setq d  (car dl) dl (cdr dl)
             pa (cons (rp:offpt cl d o1) pa)
             pb (cons (rp:offpt cl d o2) pb)
             i  (1+ i)))
@@ -883,8 +976,8 @@
   (if lines
     (foreach o (list o1 o2)
       (setq i 0 pa nil n (max 1 (fix (+ 0.999999 (/ (- b a) fac)))))
-      (repeat (1+ n)
-        (setq pa (cons (list (rp:offpt cl (+ a (* (- b a) (/ (float i) n))) o) 0.0) pa) i (1+ i)))
+      (foreach d (rp:dlist cl a b n)
+        (setq pa (cons (list (rp:offpt cl d o) 0.0) pa)))
       (rp:mkpl (reverse pa) "ROAD-BARRIER-OUTLINE" elev nil)))
   (- b a))
 
@@ -939,11 +1032,9 @@
     (if (> de (- len (* 0.25 seg))) (setq de len))      ; no tiny slivers at the end
     (setq n  (max 1 (fix (+ 0.999999 (/ (- de d) step))))
           pa nil pb nil i 0)
-    (repeat (1+ n)
-      (setq dd (+ d (* (- de d) (/ (float i) n)))
-            pa (cons (rp:offpt cl dd d1) pa)
-            pb (cons (rp:offpt cl dd d2) pb)
-            i  (1+ i)))
+    (foreach dd (rp:dlist cl d de n)                    ; v3.7 : a unit across a sharp corner bends with it
+      (setq pa (cons (rp:offpt cl dd d1) pa)
+            pb (cons (rp:offpt cl dd d2) pb)))
     (rp:solidfill (rp:poly (append (reverse pa) pb) "ROAD-BARRIER-OUTLINE" elev)
                   nil
                   (cond (*rp:unitfill* *rp:unitfill*)
@@ -4683,14 +4774,15 @@
 ;; White strip between stations a and b; edge = T follows the edge (side sg)
 ;; Marking strip between stations a and b on side sg.
 ;; edge = T : 150 mm line ending "lo" inside the (tapered) edge; else between lo and hi
-(defun rp:mk-strip (obj a b sg profs hw fac elev edge fl lo hi / s0 s1 n i d o1 o2 pa pb)
+(defun rp:mk-strip (obj a b sg profs hw fac elev edge fl lo hi / s0 s1 n i d o1 o2 pa pb dl)
   (setq s0 a)
   (while (< s0 (- b 1e-6))
     (setq s1 (min b (+ s0 (* 50.0 fac)))
           n  (max 1 (fix (+ 0.999999 (/ (- s1 s0) fac))))
-          i  0 pa nil pb nil)
+          i  0 pa nil pb nil
+          dl (rp:dlist obj s0 s1 n) n (1- (length dl)))   ; v3.7 : sharp corners included
     (repeat (1+ n)
-      (setq d (+ s0 (* (- s1 s0) (/ (float i) n))))
+      (setq d (car dl) dl (cdr dl))
       (if edge
         (setq o2 (- (rp:soff profs hw d) lo) o1 (- o2 (if *rp:ew* *rp:ew* (* 0.15 fac))))
         (setq o1 lo o2 hi))
@@ -5117,14 +5209,15 @@
 ;; (tapers tp / widenings wp; hw = 0 and sg = 1 gives plain CL offsets).
 ;; kind = hatch kind or nil. lines = T draws both boundary lines on lay.
 ;; Returns (length area)
-(defun rp:cband (cl a b sg r1 r2 tp wp hw lay kind elev fac lines / s0 s1 n i d ed pa pb bnd h ar ang)
+(defun rp:cband (cl a b sg r1 r2 tp wp hw lay kind elev fac lines / s0 s1 n i d ed pa pb bnd h ar ang dl)
   (setq s0 a ar 0.0)
   (while (< s0 (- b 1e-6))
     (setq s1 (min b (+ s0 (* 25.0 fac)))
           n  (max 1 (fix (+ 0.999999 (/ (- s1 s0) fac))))
-          i  0 pa nil pb nil)
+          i  0 pa nil pb nil
+          dl (rp:dlist cl s0 s1 n) n (1- (length dl)))   ; v3.7 : sharp corners included
     (repeat (1+ n)
-      (setq d  (+ s0 (* (- s1 s0) (/ (float i) n)))
+      (setq d  (car dl) dl (cdr dl)
             ed (rp:edge-at tp wp hw d)
             pa (cons (rp:offpt cl d (* sg (+ ed r1))) pa)
             pb (cons (rp:offpt cl d (* sg (+ ed r2))) pb)
@@ -5144,20 +5237,16 @@
   (if lines
     (foreach r (list r1 r2)
       (setq i 0 pa nil n (max 1 (fix (+ 0.999999 (/ (- b a) fac)))))
-      (repeat (1+ n)
-        (setq d  (+ a (* (- b a) (/ (float i) n)))
-              pa (cons (list (rp:offpt cl d (* sg (+ (rp:edge-at tp wp hw d) r))) 0.0) pa)
-              i  (1+ i)))
+      (foreach d (rp:dlist cl a b n)
+        (setq pa (cons (list (rp:offpt cl d (* sg (+ (rp:edge-at tp wp hw d) r))) 0.0) pa)))
       (rp:mkpl (reverse pa) lay elev nil)))
   (list (- b a) ar))
 
 ;; Line along the road at distance r beyond the edge (one polyline)
 (defun rp:cline (cl a b sg r tp wp hw lay elev fac / i n d pa)
   (setq i 0 n (max 1 (fix (+ 0.999999 (/ (- b a) fac)))))
-  (repeat (1+ n)
-    (setq d  (+ a (* (- b a) (/ (float i) n)))
-          pa (cons (list (rp:offpt cl d (* sg (+ (rp:edge-at tp wp hw d) r))) 0.0) pa)
-          i  (1+ i)))
+  (foreach d (rp:dlist cl a b n)
+    (setq pa (cons (list (rp:offpt cl d (* sg (+ (rp:edge-at tp wp hw d) r))) 0.0) pa)))
   (rp:mkpl (reverse pa) lay elev nil))
 
 ;; Label along the road every 100 m (at least once) at side offset off
@@ -6755,14 +6844,15 @@
   (reverse out))
 
 ;; Paved shoulder band along a widening profile (side sg, stations a..b)
-(defun rp:band-prof (cl a b sg hw gap prof lay elev fac / s0 s1 n i d o pa pb bnd h)
+(defun rp:band-prof (cl a b sg hw gap prof lay elev fac / s0 s1 n i d o pa pb bnd h dl)
   (setq s0 a)
   (while (< s0 (- b 1e-6))
     (setq s1 (min b (+ s0 (* 50.0 fac)))
           n  (max 1 (fix (+ 0.999999 (/ (- s1 s0) (* 0.5 fac)))))
-          i  0 pa nil pb nil)
+          i  0 pa nil pb nil
+          dl (rp:dlist cl s0 s1 n) n (1- (length dl)))   ; v3.7 : sharp corners included
     (repeat (1+ n)
-      (setq d  (+ s0 (* (- s1 s0) (/ (float i) n)))
+      (setq d  (car dl) dl (cdr dl)
             o  (rp:prof-o prof d)
             pa (cons (rp:offpt cl d (* sg (+ hw o))) pa)
             pb (cons (rp:offpt cl d (* sg (+ hw o gap))) pb)
@@ -7979,8 +8069,8 @@
 ;; points along the road side at offset o (+ left) from station a to b
 (defun rp:side-pts (obj a b o fac / n i out)
   (setq n (max 1 (fix (+ 0.999999 (/ (abs (- b a)) (* 0.5 fac))))) i 0)
-  (repeat (1+ n)
-    (setq out (cons (rp:offpt obj (+ a (* (- b a) (/ (float i) n))) o) out) i (1+ i)))
+  (foreach d (rp:dlist obj a b n)
+    (setq out (cons (rp:offpt obj d o) out)))
   (reverse out))
 
 ;; Side road for ROADROUNDABOUT : drawn from the centre O, or selected
