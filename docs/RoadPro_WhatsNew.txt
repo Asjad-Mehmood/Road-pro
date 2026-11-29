@@ -13,7 +13,23 @@ INSTALL
   Version numbers: RoadPro 3.6.3 is the release (setup + RoadPro Hub).
   The AutoCAD plugin inside keeps its own number: v3.6.1.
 
-NEXT RELEASE  -  AutoCAD plugin v3.7 : ROAD PROFILE AND LEVELS
+NEXT RELEASE  -  AutoCAD plugin v3.7 : EASIER TO USE
+  - RDP now opens a simple Quick Road dialog (Basic) in 3 steps:
+    1. Road type: two-lane, one-lane, access road, divided road with a
+       median, road works / diversion, or your own width.
+    2. Centre line: draw it now or pick a line; keep the corners as drawn
+       or round them with a radius; metres or millimetres.
+    3. What to draw: edges (barricades, cones, kerb), surface, markings,
+       signs, chainage, report, cross section.
+    "Advanced settings..." opens the full dialog with every setting, and
+    "Basic mode..." in it comes back. RoadPro remembers which you used.
+  - Sharp corners: a centre line drawn with sharp corners (no curve) now
+    gives a road whose shoulders, barricades, corridor strips and lines
+    meet exactly at every corner, like the road edges. They used to leave
+    a gap on the outside of the corner and overlap on the inside.
+  - RDHELP starts with the few commands most people need.
+
+  ROAD PROFILE AND LEVELS
   New command RDPF (ROADPROFILE) - select a road, then:
   - Pvi    : type the PVIs (chainage, level, vertical curve length).
   - File   : read them from a CSV / TXT file, one per line:

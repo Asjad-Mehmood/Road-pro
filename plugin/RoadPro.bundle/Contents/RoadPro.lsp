@@ -102,6 +102,12 @@
 ;;;         line that is already a road centre line is refused; a rebuild
 ;;;         that draws nothing says so; LandXML export time fixed; numbers
 ;;;         look the same whatever DIMZIN is; uninstall cleans the paths.
+;;;  v3.7 : BASIC / ADVANCED - RDP opens a simple Quick Road dialog (road
+;;;         type, centre line, what to draw); Advanced settings opens the
+;;;         full dialog and Basic mode comes back; the last one is kept.
+;;;         SHARP CORNERS - a centre line with sharp corners gives a road
+;;;         whose shoulders, barricades, strips and lines meet at the
+;;;         corners (they had gaps outside and loops inside).
 ;;;  v3.7 : ROAD PROFILE AND LEVELS (RDPF) - design profile of PVIs with
 ;;;         parabolic vertical curves (typed, or read from a CSV / TXT
 ;;;         file) and the existing ground along the centre line; checks of
@@ -330,7 +336,10 @@
   "    : text   { key = \"psum\"; width = 80; }"
   "  }"
   "  : text { label = \"Developed by https://www.surveyxdigital.com/\"; alignment = right; }"
-  "  ok_cancel;"
+  "  : row {"
+  "    : button { key = \"basicui\"; label = \"Basic mode...\"; width = 18; fixed_width = true; }"
+  "    ok_cancel;"
+  "  }"
   "  errtile;"
   "}"))
 
@@ -455,6 +464,7 @@
       (if (= (vl-string-trim " " (get_tile "rname")) "") (set_tile "rname" "ROAD-01"))
       (foreach k *rp:keys* (if (get_tile k) (rp:set k (get_tile k))))
       (rp:set "bc" (if (= (get_tile "ctype") "0") "0" "1"))
+      (rp:set "bpre" "5")                     ; v3.7 : Basic then shows "Custom"
       (done_dialog 1))))
 
 (defun rp:dialog (/ fn f id res)
@@ -487,7 +497,173 @@
           (action_tile "corr" "(rp:main-corr)")
           (action_tile "accept" "(rp:dlg-accept)")
           (action_tile "cancel" "(done_dialog 0)")
-          (setq res (if (= (start_dialog) 1) 'ok 'cancel)))
+          (action_tile "basicui" "(done_dialog 3)")
+          (setq res (start_dialog)
+                res (cond ((= res 1) 'ok) ((= res 3) 'basic) (T 'cancel))))
+        (setq res 'fail))
+      (if (and id (not (minusp id))) (unload_dialog id))
+      (vl-file-delete fn))
+    (setq res 'fail))
+  res)
+
+;;----------------------------------------------------------------------------
+;;  v3.7 : BASIC dialog (Quick Road) - three steps for everyday roads.
+;;  The full dialog is still there : "Advanced settings..." opens it and
+;;  "Basic mode..." comes back. RoadPro remembers the last one used.
+;;----------------------------------------------------------------------------
+(setq *rp:defaults* (append *rp:defaults* '(("uimode" . "0") ("bpre" . "0"))))
+
+;; road types : (name width settings) - width nil = keep the typed width
+(setq *rp:presets*
+  '(("Two-lane road  -  7.30 m (most roads)" "7.30"
+     (("ccarr" . "0") ("clmode" . "0") ("cmed" . "0") ("twoway" . "1") ("sset" . "0") ("srw" . "0")))
+    ("One-lane road  -  3.65 m (one way)" "3.65"
+     (("ccarr" . "0") ("clmode" . "0") ("cmed" . "0") ("twoway" . "0") ("sset" . "0") ("srw" . "0")))
+    ("Access / site road  -  5.50 m" "5.50"
+     (("ccarr" . "0") ("clmode" . "0") ("cmed" . "0") ("twoway" . "1") ("sset" . "0") ("srw" . "0")))
+    ("Divided road  -  2 + 2 lanes with a median" "17.30"
+     (("ccarr" . "1") ("clmode" . "1") ("clanl" . "2") ("clanr" . "2") ("clw" . "3.65") ("cmed" . "2")
+      ("cmedw" . "2.70") ("twoway" . "1") ("sset" . "0") ("srw" . "0")))
+    ("Road works / diversion  -  temporary, barricades" "7.30"
+     (("ccarr" . "0") ("clmode" . "0") ("cmed" . "0") ("twoway" . "1") ("sset" . "1") ("srw" . "1")))
+    ("Custom  -  my own width" nil nil)))
+
+(setq *rp:bdcl*
+ (list
+  "roadbasic : dialog {"
+  "  label = \"ROAD PRO  -  Quick Road  (Basic)\";"
+  "  : text { label = \"1. Choose the road   2. Say how you give the centre line   3. Tick what to draw.  Then OK.\"; }"
+  "  : boxed_column {"
+  "    label = \"1.  Road\";"
+  "    : popup_list { key = \"bpre\"; label = \"Road type:\"; edit_width = 46; }"
+  "    : row {"
+  "      : edit_box { key = \"width\"; label = \"Width (m):\";    edit_width = 7; }"
+  "      : edit_box { key = \"rname\"; label = \"Name:\";         edit_width = 12; }"
+  "      : edit_box { key = \"speed\"; label = \"Speed (km/h):\"; edit_width = 5; }"
+  "    }"
+  "  }"
+  "  : boxed_column {"
+  "    label = \"2.  Centre line\";"
+  "    : popup_list { key = \"mode\";  label = \"Centre line:\";   edit_width = 46; }"
+  "    : row {"
+  "      : popup_list { key = \"brnd\";   label = \"Corners:\";    edit_width = 30; }"
+  "      : edit_box   { key = \"radius\"; label = \"Radius (m):\"; edit_width = 6; }"
+  "    }"
+  "    : popup_list { key = \"units\"; label = \"Drawing units:\"; edit_width = 46; }"
+  "  }"
+  "  : boxed_column {"
+  "    label = \"3.  Draw\";"
+  "    : popup_list { key = \"bedge\"; label = \"Road edges:\"; edit_width = 46; }"
+  "    : row {"
+  "      : column {"
+  "        : toggle { key = \"hatch\"; label = \"Coloured road surface\"; }"
+  "        : toggle { key = \"mark\";  label = \"Road markings and arrows\"; }"
+  "        : toggle { key = \"bsign\"; label = \"Traffic signs\"; }"
+  "      }"
+  "      : column {"
+  "        : toggle { key = \"ch\";     label = \"Chainage marks\"; }"
+  "        : toggle { key = \"report\"; label = \"Report + Excel file\"; }"
+  "        : toggle { key = \"xsec\";   label = \"Cross section drawing\"; }"
+  "      }"
+  "    }"
+  "  }"
+  "  : text { key = \"bxtra\"; width = 74; }"
+  "  : row {"
+  "    : button { key = \"adv\"; label = \"Advanced settings...\"; width = 24; fixed_width = true; }"
+  "    ok_cancel;"
+  "  }"
+  "  errtile;"
+  "}"))
+
+(defun rp:bdlg-modes (/ p)
+  (setq p (atoi (get_tile "bpre")))
+  (mode_tile "width" (if (= p 3) 1 0))
+  (mode_tile "radius" (if (= (get_tile "brnd") "1") 0 1)))
+
+;; a road type was picked : its width (and edges for road works / divided roads)
+(defun rp:bdlg-preset (/ p w)
+  (setq p (nth (atoi (get_tile "bpre")) *rp:presets*))
+  (if (setq w (cadr p)) (set_tile "width" w))
+  (cond ((= (get_tile "bpre") "4") (set_tile "bedge" "1"))
+        ((= (get_tile "bpre") "3") (set_tile "bedge" "3")))
+  (rp:bdlg-modes))
+
+;; a width typed by hand that is not the road type's width : Custom
+(defun rp:bdlg-width (/ w)
+  (setq w (cadr (nth (atoi (get_tile "bpre")) *rp:presets*)))
+  (if (and w (not (equal (rp:dist (get_tile "width")) (rp:dist w) 1e-6)))
+    (set_tile "bpre" "5"))
+  (rp:bdlg-modes))
+
+(defun rp:bdlg-extra ()
+  (set_tile "bxtra"
+            (if (or (rp:corr-any) (member (rp:val "ptype") '("1" "2")))
+              (strcat "Also on from Advanced : " (if (rp:corr-any) (rp:corr-summary) "")
+                      (if (member (rp:val "ptype") '("1" "2")) "  + concrete pavement" ""))
+              "Lanes, median, sidewalks, drains, pavement and every size : press Advanced settings.")))
+
+;; T when the typed values are valid (else the error line says what is wrong)
+(defun rp:bdlg-check (/ bad v)
+  (foreach k (list (if (/= (get_tile "bpre") "3") '("width" "Road width" 0))
+                   '("speed" "Speed" 0)
+                   (if (= (get_tile "brnd") "1") '("radius" "Radius" 0)))
+    (if (and k (not bad))
+      (if (or (null (setq v (rp:dist (get_tile (car k))))) (<= v 0.0)) (setq bad k))))
+  (if bad
+    (progn (set_tile "error" (strcat (cadr bad) " must be a number greater than zero.")) (mode_tile (car bad) 2) nil)
+    T))
+
+;; write the Basic choices into the RoadPro settings
+(defun rp:bdlg-save (/ p e)
+  (setq p (atoi (get_tile "bpre")) e (get_tile "bedge"))
+  (foreach k '("rname" "width" "speed" "mode" "units" "radius" "hatch" "mark" "ch" "report" "xsec")
+    (rp:set k (get_tile k)))
+  (if (= (vl-string-trim " " (get_tile "rname")) "") (rp:set "rname" "ROAD-01"))
+  (rp:set "rmode" (get_tile "brnd"))
+  (rp:set "rref" "0")
+  (rp:set "sarr" (get_tile "mark"))
+  (if (= e "0")
+    (progn (rp:set "bl" "0") (rp:set "br" "0"))
+    (progn (rp:set "bl" "1") (rp:set "br" "1") (rp:set "etype" (itoa (1- (atoi e))))))
+  (foreach k '("sspeed" "swarn" "schev") (rp:set k (get_tile "bsign")))
+  (foreach kv (caddr (nth p *rp:presets*)) (rp:set (car kv) (cdr kv)))
+  (if (= p 3) (rp:set "width" (cadr (nth p *rp:presets*))))
+  (rp:set "bpre" (itoa p)))
+
+(defun rp:bdlg-accept (how)
+  (if (rp:bdlg-check) (progn (rp:bdlg-save) (done_dialog how))))
+
+;; Basic dialog : 'ok / 'cancel / 'advanced / 'fail
+(defun rp:basic-dialog (/ fn f id r res)
+  (setq fn (vl-filename-mktemp "roadbasic.dcl"))
+  (if (setq f (open fn "w"))
+    (progn
+      (foreach l *rp:bdcl* (write-line l f))
+      (close f)
+      (setq id (load_dialog fn))
+      (if (and id (not (minusp id)) (new_dialog "roadbasic" id))
+        (progn
+          (rp:fill "bpre"  (mapcar 'car *rp:presets*))
+          (rp:fill "mode"  '("Draw it now (pick the points)" "Pick a line I already drew"))
+          (rp:fill "brnd"  '("Keep my line as drawn" "Round every corner"))
+          (rp:fill "units" '("Meters  (1 unit = 1 m)" "Millimeters  (1 unit = 1 mm)"))
+          (rp:fill "bedge" '("None" "Barricades (red / white)" "Traffic cones" "Kerb stone"))
+          (set_tile "bpre" (if (nth (atoi (rp:val "bpre")) *rp:presets*) (rp:val "bpre") "5"))
+          (foreach k '("rname" "width" "speed" "mode" "units" "radius" "hatch" "mark" "ch" "report" "xsec")
+            (set_tile k (rp:val k)))
+          (set_tile "brnd" (if (= (rp:val "rmode") "1") "1" "0"))
+          (set_tile "bedge" (if (or (rp:on "bl") (rp:on "br")) (itoa (1+ (atoi (rp:val "etype")))) "0"))
+          (set_tile "bsign" (if (or (rp:on "sspeed") (rp:on "swarn") (rp:on "schev")) "1" "0"))
+          (rp:bdlg-extra)
+          (rp:bdlg-modes)
+          (action_tile "bpre"   "(rp:bdlg-preset)")
+          (action_tile "width"  "(rp:bdlg-width)")
+          (action_tile "brnd"   "(rp:bdlg-modes)")
+          (action_tile "adv"    "(rp:bdlg-accept 3)")
+          (action_tile "accept" "(rp:bdlg-accept 1)")
+          (action_tile "cancel" "(done_dialog 0)")
+          (setq r   (start_dialog)
+                res (cond ((= r 1) 'ok) ((= r 3) 'advanced) (T 'cancel))))
         (setq res 'fail))
       (if (and id (not (minusp id))) (unload_dialog id))
       (vl-file-delete fn))
@@ -9190,7 +9366,18 @@
         (vla-InsertInMenuBar pm (vla-get-Count (vla-get-MenuBar acad)))))))
 
 (defun c:ROADHELP ()
-  (princ (strcat "\n================ ROAD PRO v" *rp:ver* " - COMMANDS ================"))
+  ;; v3.7 : the few commands most people need first, in plain words
+  (princ (strcat "\n================ ROAD PRO v" *rp:ver* " - START HERE ================"))
+  (foreach c '(("RDP"  "Build a road : choose the road type, draw or pick the centre line, OK")
+               ("RDB"  "You moved or changed the centre line : draw the road again")
+               ("RDR"  "Report tables and an Excel file of the road")
+               ("RDX"  "Cross section drawing")
+               ("RDPF" "Levels : road profile and long section")
+               ("RDJ"  "Add a junction or a roundabout")
+               ("U"    "Undo the last RoadPro command"))
+    (princ (strcat "\n  " (rp:pad (car c) 8) (cadr c))))
+  (princ "\n  RDP opens the Basic dialog; its Advanced settings button shows every setting.")
+  (princ (strcat "\n================ ALL COMMANDS ================"))
   (foreach c *rp:cmds*
     (princ (strcat "\n  " (rp:pad (car c) 12) (rp:pad (cadr c) 18) (caddr c))))
   (princ (strcat "\n  Live update : " (if (rp:live-on) "ON" "OFF")
@@ -9205,7 +9392,12 @@
 ;;----------------------------------------------------------------------------
 (defun c:ROADPRO (/ res)
   (rp:start)
-  (setq res (rp:dialog))
+  ;; v3.7 : Basic (Quick Road) or Advanced dialog, the last one used
+  (setq res (if (= (rp:val "uimode") "1") (rp:dialog) (rp:basic-dialog)))
+  (while (member res '(advanced basic))
+    (if (= res 'advanced)
+      (progn (rp:set "uimode" "1") (setq res (rp:dialog)))
+      (progn (rp:set "uimode" "0") (setq res (rp:basic-dialog)))))
   (if (= res 'fail)
     (progn
       (princ "\nDialog not available - using command line.")
