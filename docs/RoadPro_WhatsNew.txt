@@ -28,6 +28,19 @@ WHAT IS NEW IN 3.7.1  -  AutoCAD plugin v3.7.1
     AutoCAD (and Civil 3D) and open it again. The Survey Toolkit now asks you
     to close AutoCAD before it updates RoadPro.
 
+  FIX: lane widening (RDW)
+  - With "Both sides", an error on the first side stopped the command half
+    way: only one side was drawn, its barricades stayed on the old edge, the
+    new lane was drawn over the strips and barricades, and the sidewalk /
+    utility strips were not moved out. Each side is now drawn on its own: if
+    one fails, the other is still drawn, the road is finished (strips moved
+    out, the new lane behind everything) and the command line says what went
+    wrong on which side.
+  - The new lane goes behind the barricades, strips and markings at once.
+  - Barricades: when none of the road's own units are found on the widened
+    side (a road edited in an older version), the units on its own barricade
+    line are moved - never those of a road further out.
+
 WHAT IS NEW IN 3.7.0  -  AutoCAD plugin v3.7
 
   EASIER TO USE

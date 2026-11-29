@@ -3371,6 +3371,49 @@
                     (if (/= lay "ROAD-BARRIER-OUTLINE")
                       (setq dmin (if dmin (min dmin d) d) dmax (if dmax (max dmax d) d)))
                     (vla-Delete o))))))))))
+  ;; v3.7.1 : nothing found among the road's own objects : the units on its own barricade
+  ;; line (within half a unit of it), never those of a road further out
+  (if (and own (null dmin) (not *rp:wbar-again*))
+    (progn
+      (setq *rp:wbar-again* T
+            bb (vl-catch-all-apply 'rp:wbar-line (list cl sg hw sA sB blen fac)))
+      (setq *rp:wbar-again* nil)
+      (if (and (not (vl-catch-all-error-p bb)) bb) (setq nr (car bb) nw (cadr bb) dmin (caddr bb) dmax (cadddr bb)))))
+  (list nr nw dmin dmax))
+
+;; v3.7.1 : barricade units of one side found by where they are : centre between the road edge
+;; and the edge + barricade gap + width + 1 m
+(defun rp:wbar-line (cl sg hw sA sB blen fac / ss i e o mn mx c p d f lat nr nw dmin dmax lay data hi bb)
+  (setq nr 0 nw 0
+        data (rp:xget (vlax-vla-object->ename cl))
+        hi  (+ hw (* fac (+ (atof (rp:xv "BGAP" data)) (atof (rp:xv "BWID" data)) 1.0)))
+        ss (ssget "_X" '((8 . "ROAD-BARRIER-RED,ROAD-BARRIER-WHITE,ROAD-BARRIER-OUTLINE,ROAD-CONE,ROAD-CONE-BAND,ROAD-KERB"))))
+  (if ss
+    (progn
+      (setq i 0)
+      (repeat (sslength ss)
+        (setq e (ssname ss i) o (vlax-ename->vla-object e) i (1+ i))
+        (setq bb (vl-catch-all-apply 'vla-GetBoundingBox (list o 'mn 'mx)))
+        (if (not (vl-catch-all-error-p bb))
+          (progn
+            (setq mn (vlax-safearray->list mn) mx (vlax-safearray->list mx)
+                  c  (list (* 0.5 (+ (car mn) (car mx))) (* 0.5 (+ (cadr mn) (cadr mx))))
+                  p  (vlax-curve-getClosestPointTo cl (list (car c) (cadr c) (caddr mn)))
+                  d  (vlax-curve-getDistAtPoint cl p))
+            (if d
+              (progn
+                (setq f   (rp:frame cl d)
+                      lat (+ (* (- (car c) (car (car f))) (car (cadr f)))
+                             (* (- (cadr c) (cadr (car f))) (cadr (cadr f)))))
+                (if (and (> (* sg lat) hw) (< (* sg lat) hi)
+                         (>= d (- sA (* 0.5 blen))) (<= d (+ sB (* 0.5 blen))))
+                  (progn
+                    (setq lay (vla-get-Layer o))
+                    (cond ((= lay "ROAD-BARRIER-RED") (setq nr (1+ nr)))
+                          ((= lay "ROAD-BARRIER-WHITE") (setq nw (1+ nw))))
+                    (if (/= lay "ROAD-BARRIER-OUTLINE")
+                      (setq dmin (if dmin (min dmin d) d) dmax (if dmax (max dmax d) d)))
+                    (vla-Delete o))))))))))
   (list nr nw dmin dmax))
 
 ;; Barricade units along the widened edge between stations d0 and d1
@@ -3448,6 +3491,7 @@
   (rp:surf-color h)
   (setq area (vla-get-Area h))
   (vla-Delete bnd)
+  (vl-catch-all-apply 'rp:toback (list (list h)))
   ;; barricades moved to the new edge
   (setq add (list 0 0) rmv (list 0 0 nil nil))
   (if barq
@@ -3634,11 +3678,19 @@
      (foreach sg sides
        (setq pr  (rp:wside-par sg fac st0)
              rf  (rp:wrf (if rf0 (nth 5 pr) 0.0) (nth 0 pr) (nth 1 pr) (nth 2 pr) (nth 3 pr) (nth 4 pr) fac sg)
-             res (rp:widen-side obj id sg hw (nth 0 pr) (nth 3 pr) (nth 1 pr) (nth 2 pr) (nth 4 pr)
-                                curve rf fac th elev st0 iv
-                                (and (rp:on "wbar")
-                                     (rp:edge-on data sg))
-                                bgap bwid blen two))
+             ;; v3.7.1 : each side on its own - an error on one side used to stop the command
+             ;; half way (one side only, barricades not moved, the new lane drawn over everything)
+             res (vl-catch-all-apply 'rp:widen-side
+                   (list obj id sg hw (nth 0 pr) (nth 3 pr) (nth 1 pr) (nth 2 pr) (nth 4 pr)
+                         curve rf fac th elev st0 iv
+                         (and (rp:on "wbar") (rp:edge-on data sg))
+                         bgap bwid blen two)))
+       (if (vl-catch-all-error-p res)
+         (progn
+           (princ (strcat "\n** The " (if (> sg 0) "LEFT" "RIGHT") " side widening could not be finished: "
+                          (vl-catch-all-error-message res) ". Type U to undo, and send this message to support."))
+           (setq res nil))
+       (progn
        (setq wgaps (append wgaps
                            (list (list "E" sg (nth 3 pr) (nth 4 pr))
                                  (list "W" sg (rp:wprofile (nth 3 pr) (nth 1 pr) (nth 2 pr) (nth 4 pr) (nth 0 pr) curve rf fac))
@@ -3647,7 +3699,7 @@
              surf (cons (caddr res) surf))
        (if (> sg 0)
          (setq bl (list (+ (car bl) (car (cadr res))) (+ (cadr bl) (cadr (cadr res)))))
-         (setq br (list (+ (car br) (car (cadr res))) (+ (cadr br) (cadr (cadr res)))))))
+         (setq br (list (+ (car br) (car (cadr res))) (+ (cadr br) (cadr (cadr res)))))))))
      ;; draw order, stored data
      (if *rp:hatches* (rp:toback *rp:hatches*))
      (if surf (rp:toback surf))
