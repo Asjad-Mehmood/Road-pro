@@ -162,14 +162,31 @@ namespace RoadPro.Hub.Core
             try
             {
                 CopyDirectory(latest, staging);
-                SafeDelete(latest);
+                var bad = FirstDifference(latest, staging);
+                if (bad != null)
+                {
+                    SafeDelete(staging);
+                    return OperationResult.Fail("Copy check failed on " + bad + ". Nothing was changed.");
+                }
+                string moved = null;
                 if (Directory.Exists(TargetPath))
                 {
-                    var b = NewBackupPath(GetInstalled()?.Version);
-                    MoveDirectory(TargetPath, b);
-                    StampBackup(b);
+                    moved = NewBackupPath(GetInstalled()?.Version);
+                    MoveDirectory(TargetPath, moved);
+                    StampBackup(moved);
                 }
-                Directory.Move(staging, TargetPath);
+                try
+                {
+                    Directory.Move(staging, TargetPath);
+                }
+                catch (Exception)
+                {
+                    // put the current plugin back; the backup itself is untouched
+                    if (moved != null && !Directory.Exists(TargetPath)) MoveDirectory(moved, TargetPath);
+                    throw;
+                }
+                // only now, with the restored copy in place, drop the backup it came from
+                SafeDelete(latest);
                 PruneBackups();
                 return OperationResult.Ok($"RoadPro {info.FriendlyVersion} restored.", info.Version);
             }

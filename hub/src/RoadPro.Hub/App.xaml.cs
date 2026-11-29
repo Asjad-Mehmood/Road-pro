@@ -17,6 +17,8 @@ namespace RoadPro.Hub
         internal static UpdateService Updates { get; private set; }
 
         /// <summary>Release version of RoadPro Hub and the setup (version.txt); the AutoCAD plugin has its own version in PackageContents.xml.</summary>
+        private static Mutex _single;   // held for the life of the process
+
         internal static Version HubVersion
         {
             get
@@ -35,6 +37,9 @@ namespace RoadPro.Hub
             Paths = HubPaths.ForCurrentUser(appRoot);
             Log = new Logger(Paths.LogFile);
             DispatcherUnhandledException += OnUnhandled;
+            // errors on background threads (downloads, checks) end up in the log too
+            AppDomain.CurrentDomain.UnhandledException += (s, a) => Log?.Error("Unhandled (background)", a.ExceptionObject as Exception);
+            TaskScheduler.UnobservedTaskException += (s, a) => { Log?.Error("Unobserved task", a.Exception); a.SetObserved(); };
 
             // .NET 4.8 uses the Windows TLS defaults; make sure TLS 1.2 is on for older Windows
             if (ServicePointManager.SecurityProtocol != SecurityProtocolType.SystemDefault)
@@ -42,6 +47,21 @@ namespace RoadPro.Hub
 
             var cmd = CommandLine.Parse(e.Args);
             Log.Info($"RoadPro Hub {HubVersion} start: {string.Join(" ", e.Args)}");
+
+            // one window at a time: a second start (Start menu while the Windows start-up
+            // check is open, or a double click) brings the running Hub to the front instead
+            // of a second Hub that could start a second update
+            if (cmd.Command == HubCommand.ShowWindow || cmd.Command == HubCommand.CheckUpdates)
+            {
+                _single = new Mutex(true, @"Local\RoadProHub.Window", out bool first);
+                if (!first)
+                {
+                    Log.Info("RoadPro Hub is already open - this start ends");
+                    if (cmd.Command == HubCommand.ShowWindow) SingleInstance.ActivateOther();
+                    Shutdown(0);
+                    return;
+                }
+            }
             string manifest = cmd.ManifestUrl ?? Environment.GetEnvironmentVariable("ROADPRO_UPDATE_MANIFEST");
             Updates = new UpdateService(HubVersion, Paths.DataRoot, new WebDownloader(), manifest, Log);
 

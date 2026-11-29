@@ -37,6 +37,7 @@ After installing, start AutoCAD: RoadPro loads in every drawing. Type `RDP` to b
 | `hub/` | RoadPro Hub (C#): `RoadPro.Hub` WPF app (.NET Framework 4.8), `RoadPro.Hub.Core` logic library, unit tests |
 | `installer/` | Inno Setup script for `RoadPro_Setup.exe`, wizard art, licence terms |
 | `docs/` | user guide, shortcut keys, what's new, test report |
+| `tools/` | `check_lisp.py` : static check of `RoadPro.lsp` (run by CI) |
 | `.github/workflows` | builds and tests everything on Windows for every push |
 | `version.txt` | the last released version of the setup and RoadPro Hub (e.g. 3.6.2), used by builds that are not a release (a release takes its version from its tag); the AutoCAD plugin keeps its own version in `PackageContents.xml` and `RoadPro.lsp` (e.g. 3.6.1) |
 
@@ -70,9 +71,11 @@ RoadProHub.exe /autoupdate [/manifest=URL] check, download, verify and install w
 
 Each tagged release carries `RoadPro_Setup_vX.Y.Z.exe` and `update.json` (version, download address, size, SHA-256).
 The Hub reads `releases/latest/download/update.json`, compares versions, downloads the setup only from github.com
-(or exceltokml.com), checks size and SHA-256, then runs it silently; the setup closes and reopens the Hub.
+(or surveyxdigital.com / exceltokml.com), checks size and SHA-256, then runs it silently; the setup closes and reopens the Hub.
 The previous plugin is kept as a backup. Every build tests a real update from this version to the next one,
 and that a tampered download is refused.
+
+See **[AUDIT-AND-UPGRADE.md](AUDIT-AND-UPGRADE.md)** for the full audit and the change, release and update processes.
 
 ## Roadmap
 
@@ -83,8 +86,8 @@ and that a tampered download is refused.
 
 ## Licence
 
-Copyright © 2026 [exceltokml.com](https://www.surveyxdigital.com/). All rights reserved.
+Copyright © 2026 [SurveyX Digital](https://www.surveyxdigital.com/). All rights reserved.
 The source is published so it can be read and checked. RoadPro is free to use; see [installer/EULA.txt](installer/EULA.txt).
 Redistribution or publishing modified copies needs written permission.
 
-Developed by [www.exceltokml.com](https://www.surveyxdigital.com/) · SurveyX Digital
+Developed by [SurveyX Digital](https://www.surveyxdigital.com/)

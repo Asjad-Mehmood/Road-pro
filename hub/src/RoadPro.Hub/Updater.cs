@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Win32;
@@ -83,6 +84,33 @@ namespace RoadPro.Hub
             catch (Exception ex)
             {
                 App.Log.Error("Run key", ex);
+            }
+        }
+    }
+
+    /// <summary>Brings the RoadPro Hub that is already running to the front.</summary>
+    internal static class SingleInstance
+    {
+        [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr h);
+        [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr h, int cmd);
+        [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr h);
+
+        public static void ActivateOther()
+        {
+            try
+            {
+                var me = Process.GetCurrentProcess();
+                foreach (var p in Process.GetProcessesByName(me.ProcessName))
+                {
+                    if (p.Id == me.Id || p.MainWindowHandle == IntPtr.Zero) continue;
+                    if (IsIconic(p.MainWindowHandle)) ShowWindow(p.MainWindowHandle, 9);   // SW_RESTORE
+                    SetForegroundWindow(p.MainWindowHandle);
+                    return;
+                }
+            }
+            catch (Exception ex)
+            {
+                App.Log.Warn("Could not bring the open Hub to the front: " + ex.Message);
             }
         }
     }

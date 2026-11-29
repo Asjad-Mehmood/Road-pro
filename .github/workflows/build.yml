@@ -62,6 +62,9 @@ jobs:
           if (-not (Test-Path ("docs/" + [IO.Path]::GetFileName($pc.ApplicationPackage.HelpFile)))) { throw "HelpFile $($pc.ApplicationPackage.HelpFile) is not in docs/" }
           Write-Host "Release $v, plugin $pv - versions consistent"
 
+      - name: Check the AutoCAD plugin (brackets, undefined functions, leaked variables)
+        run: python tools/check_lisp.py plugin/RoadPro.bundle/Contents/RoadPro.lsp
+
       - name: Unit tests
         run: dotnet test hub/tests/RoadPro.Hub.Core.Tests/RoadPro.Hub.Core.Tests.csproj -c Release --logger "console;verbosity=normal"
 

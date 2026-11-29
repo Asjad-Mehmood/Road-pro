@@ -182,6 +182,10 @@ namespace RoadPro.Hub.Core.Tests
             var r = m.RestoreLatestBackup();
             Assert.True(r.Success, r.Message);
             Assert.Equal(new Version(3, 5, 0), m.GetInstalled().Version);
+            // the version that was replaced is kept as a backup, the restored backup is used up
+            var kept = m.ListBackups().Select(b => BundleInfo.TryRead(b)?.Version).ToList();
+            Assert.Contains(new Version(3, 6, 0), kept);
+            Assert.DoesNotContain(new Version(3, 5, 0), kept);
         }
 
         [Fact]
