@@ -1,6 +1,6 @@
 ;;;============================================================================
 ;;;  RoadPro.lsp  -  Professional Road Builder for AutoCAD
-;;;  Version : 3.6.1                                 Date : 11-Nov-2026
+;;;  Version : 3.6.2                                 Date : 29-Nov-2026
 ;;;  Developed by https://www.surveyxdigital.com/
 ;;;  Chainage inputs accept plain metres (100) or chainage format (0+100).
 ;;;  RDW / RDT with Both sides : left and right can use different chainages
@@ -93,6 +93,10 @@
 ;;;  v3.6.1 : RoadPro Hub - automatic updates from GitHub Releases. When a
 ;;;         new version is waiting, AutoCAD shows a notice at start-up;
 ;;;         RDHUB opens RoadPro Hub (update, repair, user guide).
+;;;  v3.6.2 : fixes - lane widening / taper never removes the barricades of
+;;;         another road; a failed live update no longer leaves RoadPro in
+;;;         "live" mode; RDHUB without the Hub opens the website; the CSV
+;;;         report keeps quotes; faster LandXML import; ROADPRORESET asks.
 ;;;  v3.6 : CLEAN TIE-IN - side roads now start where the kerb returns end;
 ;;;         ONE mouth surface hatch joins the main road hatch (no overlap,
 ;;;         no black wedges); shoulder bands and barricades are cut at the
@@ -155,16 +159,16 @@
 ;;;                         chainage, TC, CT, start and end
 ;;;    - Whole road = ONE undo step. Settings are remembered.
 ;;;
-;;;  INSTALL : run Install_RoadPro.bat (add-in bundle, loads by itself in
-;;;            AutoCAD / Civil 3D 2013+, every profile), or APPLOAD -> select
-;;;            RoadPro.lsp -> Load ONE time (Startup Suite self-install)
+;;;  INSTALL : run RoadPro_Setup.exe (RoadPro Hub + add-in bundle, loads by
+;;;            itself in AutoCAD / Civil 3D 2013+, every profile), or APPLOAD
+;;;            -> select RoadPro.lsp -> Load ONE time (Startup Suite install)
 ;;;  NEEDS   : Full AutoCAD / Civil 3D / Map 3D 2013 or newer (not LT)
 ;;;  INPUT   : All sizes are typed in METERS. For mm drawings choose
 ;;;            "Millimeters" in the dialog - RoadPro scales everything.
 ;;;============================================================================
 (vl-load-com)
 
-(setq *rp:ver* "3.6.1")
+(setq *rp:ver* "3.6.2")
 
 (setq *rp:defaults*
   '(("rname"  . "ROAD-01") ("width"  . "7.30")  ("radius" . "10.0")  ("rref"   . "0")
@@ -231,7 +235,7 @@
 (setq *rp:dcl*
  (list
   "roadpro : dialog {"
-  "  label = \"ROAD PRO  -  Road Builder for AutoCAD / Civil 3D  v3.6.1\";"
+  "  label = \"ROAD PRO  -  Road Builder for AutoCAD / Civil 3D  v3.6.2\";"
   "  : row {"
   "    : boxed_column {"
   "      label = \"Road Geometry\";"
@@ -349,6 +353,11 @@
         *error*     rp:error
         *rp:busy*   T
         *rp:ucs*    nil
+        ;; v3.6.2 : flags a failed run could leave set (a stale *rp:presetcl*
+        ;; would make RDP build on an old line without asking)
+        *rp:live-run* nil
+        *rp:replay*   nil
+        *rp:presetcl* nil
         *rp:sv*     (mapcar '(lambda (v) (cons v (getvar v)))
                             '("CMDECHO" "PLINETYPE" "PLINEWID" "FILLETRAD" "PEDITACCEPT" "OSMODE")))
   (vla-StartUndoMark *rp:doc*)
@@ -370,6 +379,7 @@
 (defun rp:error (msg)
   (if (and msg (not (wcmatch (strcase msg T) "*break*,*cancel*,*exit*,*quit*")))
     (princ (strcat "\n** RoadPro error: " msg " **  (type U to undo)")))
+  (setq *rp:live-run* nil *rp:replay* nil *rp:presetcl* nil *rp:unitfill* nil)
   (rp:finish))
 
 (defun rp:space ()
@@ -1590,7 +1600,7 @@
 
 (defun rp:csv (f lst)
   (write-line
-    (rp:join (mapcar '(lambda (s) (strcat "\"" (vl-string-translate "\"" "'" s) "\"")) lst) ",")
+    (rp:join (mapcar '(lambda (s) (strcat "\"" (rp:str-replace s "\"" "\"\"") "\"")) lst) ",")
     f))
 
 (defun rp:write-csv (path title rows crows srows secs signs wsto tsto jsto / f)
@@ -2949,33 +2959,45 @@
 
 ;; Remove barricade units on one side between stations sA and sB
 ;; returns (red-removed white-removed first-centre last-centre)
-(defun rp:wbar-remove (cl sg hw sA sB blen / ss i e o mn mx c p d f lat nr nw dmin dmax lay)
+;; v3.6.2 : only units that belong to THIS road are removed (handles in its
+;; ROADPRO_ALL list) - before, the barricades of another road on the same side
+;; (a parallel road, a service road) inside the station range were deleted too.
+;; Roads built before v3.4 have no such list : there only units up to 6 m
+;; beyond the edge are taken.
+(defun rp:wbar-remove (cl sg hw sA sB blen / ss i e o mn mx c p d f lat nr nw dmin dmax lay own fac hi bb)
   (setq nr 0 nw 0
+        own (vlax-ldata-get cl "ROADPRO_ALL")
+        fac (atof (rp:xv "FAC" (rp:xget (vlax-vla-object->ename cl))))
+        fac (if (> fac 0.0) fac 1.0)
+        hi  (if own 1e99 (+ hw (* 6.0 fac)))
         ss (ssget "_X" '((8 . "ROAD-BARRIER-RED,ROAD-BARRIER-WHITE,ROAD-BARRIER-OUTLINE,ROAD-CONE,ROAD-CONE-BAND,ROAD-KERB"))))
   (if ss
     (progn
       (setq i 0)
       (repeat (sslength ss)
         (setq e (ssname ss i) o (vlax-ename->vla-object e) i (1+ i))
-        (vla-GetBoundingBox o 'mn 'mx)
-        (setq mn (vlax-safearray->list mn) mx (vlax-safearray->list mx)
-              c  (list (* 0.5 (+ (car mn) (car mx))) (* 0.5 (+ (cadr mn) (cadr mx))))
-              p  (vlax-curve-getClosestPointTo cl (list (car c) (cadr c) (caddr mn)))
-              d  (vlax-curve-getDistAtPoint cl p))
-        (if d
+        (setq bb (vl-catch-all-apply 'vla-GetBoundingBox (list o 'mn 'mx)))
+        (if (not (vl-catch-all-error-p bb))
           (progn
-            (setq f   (rp:frame cl d)
-                  lat (+ (* (- (car c) (car (car f))) (car (cadr f)))
-                         (* (- (cadr c) (cadr (car f))) (cadr (cadr f)))))
-            (if (and (> (* sg lat) hw)
-                     (>= d (- sA (* 0.5 blen))) (<= d (+ sB (* 0.5 blen))))
+            (setq mn (vlax-safearray->list mn) mx (vlax-safearray->list mx)
+                  c  (list (* 0.5 (+ (car mn) (car mx))) (* 0.5 (+ (cadr mn) (cadr mx))))
+                  p  (vlax-curve-getClosestPointTo cl (list (car c) (cadr c) (caddr mn)))
+                  d  (vlax-curve-getDistAtPoint cl p))
+            (if d
               (progn
-                (setq lay (vla-get-Layer o))
-                (cond ((= lay "ROAD-BARRIER-RED") (setq nr (1+ nr)))
-                      ((= lay "ROAD-BARRIER-WHITE") (setq nw (1+ nw))))
-                (if (/= lay "ROAD-BARRIER-OUTLINE")
-                  (setq dmin (if dmin (min dmin d) d) dmax (if dmax (max dmax d) d)))
-                (vla-Delete o))))))))
+                (setq f   (rp:frame cl d)
+                      lat (+ (* (- (car c) (car (car f))) (car (cadr f)))
+                             (* (- (cadr c) (cadr (car f))) (cadr (cadr f)))))
+                (if (and (> (* sg lat) hw) (< (* sg lat) hi)
+                         (>= d (- sA (* 0.5 blen))) (<= d (+ sB (* 0.5 blen)))
+                         (or (null own) (member (vla-get-Handle o) own)))
+                  (progn
+                    (setq lay (vla-get-Layer o))
+                    (cond ((= lay "ROAD-BARRIER-RED") (setq nr (1+ nr)))
+                          ((= lay "ROAD-BARRIER-WHITE") (setq nw (1+ nw))))
+                    (if (/= lay "ROAD-BARRIER-OUTLINE")
+                      (setq dmin (if dmin (min dmin d) d) dmax (if dmax (max dmax d) d)))
+                    (vla-Delete o))))))))))
   (list nr nw dmin dmax))
 
 ;; Barricade units along the widened edge between stations d0 and d1
@@ -4019,33 +4041,6 @@
                       ((= lay "ROAD-KERB") (setq nk (1+ nk)))))
               (vla-Delete o)))))))
   (list nr nw nc nk))
-
-;; Remove barricade units near the junction; counts per owner road and side
-(defun rp:jbar-remove (pts rad mobj bobj / ss i e o mn mx c hit lay own key cnt a)
-  (setq cnt (list (list "ML" 0 0) (list "MR" 0 0) (list "BL" 0 0) (list "BR" 0 0))
-        ss  (ssget "_X" '((8 . "ROAD-BARRIER-RED,ROAD-BARRIER-WHITE,ROAD-BARRIER-OUTLINE,ROAD-CONE,ROAD-CONE-BAND,ROAD-KERB")))
-        i   0)
-  (if ss
-    (repeat (sslength ss)
-      (setq e (ssname ss i) o (vlax-ename->vla-object e) i (1+ i) hit nil)
-      (vla-GetBoundingBox o 'mn 'mx)
-      (setq mn (vlax-safearray->list mn) mx (vlax-safearray->list mx)
-            c  (list (* 0.5 (+ (car mn) (car mx))) (* 0.5 (+ (cadr mn) (cadr mx)))))
-      (foreach q pts (if (and (not hit) (< (distance c (rp:p2 q)) rad)) (setq hit T)))
-      (if hit
-        (progn
-          (setq lay (vla-get-Layer o))
-          (if (/= lay "ROAD-BARRIER-OUTLINE")
-            (progn
-              (setq own (if (< (distance c (rp:p2 (rp:cpt mobj c))) (distance c (rp:p2 (rp:cpt bobj c)))) mobj bobj)
-                    key (strcat (if (eq own mobj) "M" "B") (if (> (rp:lat own c) 0.0) "L" "R"))
-                    a   (assoc key cnt))
-              (setq cnt (subst (if (= lay "ROAD-BARRIER-RED")
-                                 (list key (1+ (cadr a)) (caddr a))
-                                 (list key (cadr a) (1+ (caddr a))))
-                               a cnt))))
-          (vla-Delete o)))))
-  cnt)
 
 (defun rp:jsurf (pts elev / bnd h ar)
   (setq bnd (rp:poly pts "ROAD-SURFACE" elev)
@@ -5892,8 +5887,11 @@
   (setq fac (if (= (rp:val "units") "1") 1000.0 1.0) s "")
   (if (setq f (open path "r"))
     (progn
-      (while (setq l (read-line f)) (setq s (strcat s l " ")))
+      ;; v3.6.2 : lines collected first, joined once (was slow on large files)
+      (setq a nil)
+      (while (setq l (read-line f)) (setq a (cons " " (cons l a))))
       (close f)
+      (setq s (if a (apply 'strcat (reverse a)) "") a 0)
       (if (and (vl-string-search "linearUnit=\"foot\"" s) (not (vl-string-search "linearUnit=\"meter\"" s)))
         (setq warn (cons "the file is in feet - coordinates are read as they are" warn)))
       (rp:mklayer "ROAD-LANDXML" 140 nil 35)
@@ -6575,12 +6573,6 @@
 
 (defun rp:ldata-add (obj key v) (vlax-ldata-put obj key (append (vlax-ldata-get obj key) (list v))))
 (defun rp:ldata-addl (obj key lst) (vlax-ldata-put obj key (append (vlax-ldata-get obj key) lst)))
-
-;; Add value v to the list stored under key k of alist al
-(defun rp:aadd (al k v / a)
-  (if (setq a (assoc k al))
-    (subst (cons k (append (cdr a) (list v))) a al)
-    (append al (list (cons k (list v))))))
 
 ;;============================================================================
 ;;  v3.5  CORRIDOR ROUND JUNCTION / ROUNDABOUT CORNERS
@@ -8898,7 +8890,7 @@
   (foreach c *rp:cmds*
     (princ (strcat "\n  " (rp:pad (car c) 12) (rp:pad (cadr c) 18) (caddr c))))
   (princ (strcat "\n  Live update : " (if (rp:live-on) "ON" "OFF")
-                 "   |   Installed : " (cond ((rp:bundle-p) "add-in bundle (ApplicationPlugins)") ((= (getenv (rp:instkey)) *rp:ver*) (getenv "RoadPro_instpath")) (T "no - run Install_RoadPro.bat or type RDINSTALL"))))
+                 "   |   Installed : " (cond ((rp:bundle-p) "add-in bundle (ApplicationPlugins)") ((= (getenv (rp:instkey)) *rp:ver*) (getenv "RoadPro_instpath")) (T "no - run RoadPro_Setup.exe or type RDINSTALL"))))
   (princ "\n  Developed by https://www.surveyxdigital.com/")
   (textscr)
   (princ))
@@ -9139,8 +9131,12 @@
 (defun c:RDM () (c:ROADMARK))
 
 (defun c:ROADPRORESET ()
-  (foreach p *rp:defaults* (rp:set (car p) (cdr p)))
-  (princ "\nRoad Pro settings restored to defaults (width 7.30 m, radius 10 m).")
+  (initget "Yes No")
+  (if (= (getkword "\nRestore ALL RoadPro settings to the factory defaults? [Yes/No] <No>: ") "Yes")
+    (progn
+      (foreach p *rp:defaults* (rp:set (car p) (cdr p)))
+      (princ "\nRoad Pro settings restored to defaults (width 7.30 m, radius 10 m)."))
+    (princ "\nNothing changed."))
   (princ))
 
 ;;---------------------------------------------------------------------------
@@ -9151,26 +9147,14 @@
 (defun rp:hub-dir ()
   (if (getenv "LOCALAPPDATA") (strcat (getenv "LOCALAPPDATA") "\\RoadPro Hub")))
 
-(defun rp:hub-exe ()
-  (if (getenv "LOCALAPPDATA")
-    (findfile (strcat (getenv "LOCALAPPDATA") "\\Programs\\RoadPro Hub\\RoadProHub.exe"))))
-
-;; "3.6.1" -> (3 6 1)
-(defun rp:ver-list (s / r p)
-  (setq s (vl-string-trim " \t\r\n" s))
-  (while (setq p (vl-string-search "." s))
-    (setq r (cons (atoi (substr s 1 p)) r)
-          s (substr s (+ p 2))))
-  (setq r (reverse (cons (atoi s) r)))
-  (while (< (length r) 3) (setq r (append r '(0))))
-  r)
-
-;; is version a newer than version b
-(defun rp:ver-newer (a b / la lb)
-  (setq la (rp:ver-list a) lb (rp:ver-list b))
-  (while (and la lb (= (car la) (car lb)))
-    (setq la (cdr la) lb (cdr lb)))
-  (if (and la lb) (> (car la) (car lb))))
+(defun rp:hub-exe (/ d)
+  (cond
+    ;; v3.6.2 : the folder chosen in the setup (Inno Setup uninstall key)
+    ((and (setq d (vl-registry-read "HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{6F3B1C52-2B7E-4C0A-9E57-3E1D1B7C9A41}_is1" "InstallLocation"))
+          (setq d (findfile (strcat (vl-string-right-trim "\\" d) "\\RoadProHub.exe"))))
+     d)
+    ((getenv "LOCALAPPDATA")
+     (findfile (strcat (getenv "LOCALAPPDATA") "\\Programs\\RoadPro Hub\\RoadProHub.exe")))))
 
 ;; RoadPro release waiting (from RoadPro Hub) -> "1.0.1" or nil.
 ;; RoadPro Hub writes the file only while a newer release is waiting and
@@ -9200,8 +9184,8 @@
       (princ "\n  RoadPro Hub opened : updates, repair, user guide."))
     (progn
       (princ "\n  RoadPro Hub is not installed on this computer.")
-      (princ "\n  Download RoadPro_Setup from https://github.com/Asjad-Mehmood/Road-pro/releases")
-      (vl-catch-all-apply 'startapp (list "explorer" "https://github.com/Asjad-Mehmood/Road-pro/releases"))))
+      (princ "\n  Download RoadPro_Setup from https://www.surveyxdigital.com/roadpro")
+      (vl-catch-all-apply 'startapp (list "explorer" "https://www.surveyxdigital.com/roadpro"))))
   (princ))
 (defun c:RDHUB () (c:ROADPROHUB))
 

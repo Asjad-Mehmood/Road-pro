@@ -13,6 +13,22 @@ INSTALL
   Version numbers: RoadPro 3.6.3 is the release (setup + RoadPro Hub).
   The AutoCAD plugin inside keeps its own number: v3.6.1.
 
+NEXT RELEASE (3.6.4)  -  AutoCAD plugin v3.6.2
+  - Lane widening (RDW) and road taper (RDT) moved the barricades of ANOTHER
+    road too when it was close on the same side (a parallel or service road).
+    Now only the units of the road being changed are moved.
+  - If a live update failed half way, RoadPro stayed in "live" mode and the
+    next RDP could build on the old centre line without asking. Every
+    command now starts clean.
+  - RDHUB finds RoadPro Hub in the folder chosen in the setup, and opens
+    www.surveyxdigital.com/roadpro when the Hub is not installed.
+  - The Excel (CSV) report keeps quotes in names (they were turned into ').
+  - LandXML import (RDLXI) is much faster on large files.
+  - ROADPRORESET asks before it resets every setting.
+  - RoadPro Hub: "Restore previous version" can no longer lose the backup if
+    the restore fails half way; only one Hub window opens at a time; errors
+    on background tasks are written to the log.
+
 WHAT IS NEW IN 3.6.3
   - RoadPro Hub, Documents and help: Report a problem opens the contact
     form with the version filled in, and Open-source licences shows the
