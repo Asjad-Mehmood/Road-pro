@@ -7341,10 +7341,10 @@
               j1 (fix (+ 0.5 (* (/ (float k) nc) (1- (length s2)))))
               j2 (fix (+ 0.5 (* (/ (float (1+ k)) nc) (1- (length s2)))))
               poly (append (rp:flag (rp:sublist s1 i1 i2)) (reverse (rp:flag (rp:sublist s2 j1 j2))))
-              ;; v3.7.1 : the piece runs 1.5 m on under the end of each road's strip (same
+              ;; v3.7.1 : the piece runs 3 m on under the end of each road's strip (same
               ;; hatch), so the seam is closed - no step or black wedge where they meet
-              poly (rp:clip-half poly (rp:jc-back (car f) (rp:v* (cadr f) (nth 3 rec)) (* 1.5 fac)) (rp:v* (cadr f) (nth 3 rec)) 1)
-              poly (rp:clip-half poly (rp:jc-back (car g) (rp:v* (cadr g) (nth 12 rec)) (* 1.5 fac)) (rp:v* (cadr g) (nth 12 rec)) 2)
+              poly (rp:clip-half poly (rp:jc-back (car f) (rp:v* (cadr f) (nth 3 rec)) (* 3.0 fac)) (rp:v* (cadr f) (nth 3 rec)) 1)
+              poly (rp:clip-half poly (rp:jc-back (car g) (rp:v* (cadr g) (nth 12 rec)) (* 3.0 fac)) (rp:v* (cadr g) (nth 12 rec)) 2)
               ar   (if (> (length poly) 2) (rp:parea poly) 0.0)
               k    (1+ k))
         (if (> ar (* 0.01 fac fac))
