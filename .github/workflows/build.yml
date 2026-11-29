@@ -18,12 +18,20 @@ concurrency:
 permissions:
   contents: write
 
+# The code stays private in this repository; every release is also published to the public
+# releases repository below, which RoadPro Hub (update.json) and the website download from.
+# That needs the secret RELEASES_TOKEN: a fine-grained token with "Contents: Read and write" on
+# that repository. Without it the release stays here only (and update.json points here).
+env:
+  PUBLIC_REPO: Asjad-Mehmood/road-pro-realses
+
 jobs:
   build:
     runs-on: windows-latest
     env:
       DOTNET_CLI_TELEMETRY_OPTOUT: 1
       DOTNET_NOLOGO: 1
+      HAS_RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN != '' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -286,12 +294,14 @@ jobs:
         shell: pwsh
         run: |
           $v = '${{ steps.ver.outputs.version }}'
+          # the repository people download from: the public releases repository when it is set up
+          $pub = if ($env:HAS_RELEASES_TOKEN -eq 'true') { $env:PUBLIC_REPO } else { '${{ github.repository }}' }
           $setup = Get-Item "installer/Output/RoadPro_Setup_v$v.exe"
           $notes = (Get-Content "docs/RoadPro_WhatsNew.txt" -Raw)
           $m = [ordered]@{
             version   = $v
             released  = (Get-Date -Format 'yyyy-MM-dd')
-            setupUrl  = "https://github.com/${{ github.repository }}/releases/download/v$v/$($setup.Name)"
+            setupUrl  = "https://github.com/$pub/releases/download/v$v/$($setup.Name)"
             sha256    = (Get-FileHash $setup.FullName -Algorithm SHA256).Hash.ToLower()
             size      = $setup.Length
             notes     = "See what is new in RoadPro $v."
@@ -304,7 +314,7 @@ jobs:
           Copy-Item $setup.FullName release/RoadPro_Setup.exe
           Copy-Item $setup.FullName release/
           Copy-Item installer/Output/update.json release/
-          $repo = "https://github.com/${{ github.repository }}"
+          $repo = "https://github.com/$pub"
           $body = @(
             "## RoadPro $v - Road builder for AutoCAD and Civil 3D (plugin v${{ steps.ver.outputs.plugin }})",
             "",
@@ -334,3 +344,22 @@ jobs:
           files: |
             release/*.exe
             release/update.json
+
+      - name: Publish to the public releases repository (tags v*)
+        if: startsWith(github.ref, 'refs/tags/v') && env.HAS_RELEASES_TOKEN == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          repository: ${{ env.PUBLIC_REPO }}
+          token: ${{ secrets.RELEASES_TOKEN }}
+          tag_name: ${{ github.ref_name }}
+          name: RoadPro ${{ steps.ver.outputs.version }}
+          body_path: release/notes.md
+          make_latest: true
+          files: |
+            release/*.exe
+            release/update.json
+
+      - name: No public release (tags v*)
+        if: startsWith(github.ref, 'refs/tags/v') && env.HAS_RELEASES_TOKEN != 'true'
+        shell: bash
+        run: echo "::warning::No RELEASES_TOKEN secret, so this release is not in ${PUBLIC_REPO}. RoadPro Hub and the website download from there."
