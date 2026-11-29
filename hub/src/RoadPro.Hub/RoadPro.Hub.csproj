@@ -14,7 +14,7 @@
     <AssemblyName>RoadProHub</AssemblyName>
     <ApplicationIcon>Assets\RoadPro.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>3.6.3</Version>
+    <Version>3.7.0</Version>
     <Company>SurveyX Digital</Company>
     <Product>RoadPro Hub</Product>
     <Description>Installs, updates and manages RoadPro for AutoCAD and Civil 3D</Description>
