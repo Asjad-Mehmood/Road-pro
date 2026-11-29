@@ -29,6 +29,24 @@ NEXT RELEASE  -  AutoCAD plugin v3.7 : EASIER TO USE
     a gap on the outside of the corner and overlap on the inside.
   - RDHELP starts with the few commands most people need.
 
+  CIVIL 3D LINK
+  New command RDC3D (ROADCIVIL):
+  - Import  : a Civil 3D alignment becomes a line to build on, with its
+              profiles - you pick the design profile and the ground
+              profile; the road you build on the line (RDP) takes them over.
+              Alignments with spirals now convert (their spirals came out
+              as splines and the conversion failed).
+  - Surface : ground levels along the road from a Civil 3D surface, for
+              cut / fill in RDX, RDR and RDPF.
+  - Export  : a LandXML file for Civil 3D with the alignment (lines, arcs,
+              spirals), the profile, the ground and the FINISHED ROAD
+              SURFACE as a TIN (from the profile, width, shoulders and the
+              crossfall or superelevation). Insert > LandXML in Civil 3D.
+  - 3D      : 3D lines of the centre line, edges and shoulders at design
+              level - make them feature lines or surface breaklines.
+  The Civil 3D parts use its ActiveX interface; in plain AutoCAD only
+  Import profiles and Surface are not available.
+
   SPIRAL TRANSITION CURVES
   New command RDSP (ROADSPIRAL) - select a road, then:
   - Auto   : every bend becomes straight - spiral - arc - spiral -
