@@ -1,17 +1,21 @@
-ROADPRO 3.7.1  -  Road Builder for AutoCAD / Civil 3D           29-Nov-2026
-RoadPro Setup and RoadPro Hub 3.7.1  |  AutoCAD plugin v3.7.1
+ROADPRO 3.7.2  -  Road Builder for AutoCAD / Civil 3D           29-Nov-2026
+RoadPro Setup and RoadPro Hub 3.7.2  |  AutoCAD plugin v3.7.1
 Developed by SurveyX Digital - https://www.surveyxdigital.com/
 =============================================================================
 
 INSTALL
-  Run RoadPro_Setup.exe (download from www.surveyxdigital.com or GitHub
-  Releases). No administrator rights needed. It installs RoadPro Hub and
+  Run RoadPro_Setup.exe (download from www.surveyxdigital.com). No
+  administrator rights needed. It installs RoadPro Hub and
   the AutoCAD plugin, and replaces any older RoadPro (v3.5 / v3.6) by itself.
   Then start AutoCAD or Civil 3D and type RDP to build a road, RDHELP for
   all commands.
 
-  Version numbers: RoadPro 3.7.1 is the release (setup + RoadPro Hub).
+  Version numbers: RoadPro 3.7.2 is the release (setup + RoadPro Hub).
   The AutoCAD plugin inside keeps its own number: v3.7.1.
+
+WHAT IS NEW IN 3.7.2  -  RoadPro Hub
+  - RoadPro Hub checks for updates at RoadPro's new download address.
+    Update to 3.7.2 to keep getting updates. The plugin is unchanged (v3.7.1).
 
 WHAT IS NEW IN 3.7.1  -  AutoCAD plugin v3.7.1
 

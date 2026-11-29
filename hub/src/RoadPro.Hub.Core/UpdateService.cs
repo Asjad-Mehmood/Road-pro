@@ -105,7 +105,7 @@ namespace RoadPro.Hub.Core
     /// </summary>
     public sealed class UpdateService
     {
-        public const string DefaultManifestUrl = "https://github.com/Asjad-Mehmood/Road-pro/releases/latest/download/update.json";
+        public const string DefaultManifestUrl = "https://github.com/Asjad-Mehmood/road-pro-realses/releases/latest/download/update.json";
         public static readonly TimeSpan AutoCheckInterval = TimeSpan.FromHours(20);
 
         private readonly IDownloader _dl;
